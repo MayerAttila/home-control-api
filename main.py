@@ -133,6 +133,14 @@ def create_app(transport=None):
             response.status_code = 503
         return m.Readiness(ready=media and monitor, services=dict(media=media, monitor=monitor))
 
+    @routes.post("/api/v1/weather", tags=["weather"])
+    async def weather(body: m.Weather):
+        from weather import lookup
+        try:
+            return {"result": await lookup(app.state.client, body.action, body.input)}
+        except (ValueError, KeyError, TypeError, httpx.HTTPError):
+            raise GatewayError(503, "weather", "Az időjárás nem érhető el.") from None
+
     @routes.get("/api/v1/monitor/status", tags=["monitor"])
     async def status() -> m.Status:
         return await upstream("/status", m.Status)

@@ -186,8 +186,18 @@ class Catalog(Output):
 
 
 class Jellyfin(Input):
-    action: Literal["personal", "profile", "login", "check", "cancelLogin", "logout", "selectProfile",
+    action: Literal["libraryUpload", "personal", "profile", "login", "check", "cancelLogin", "logout", "selectProfile",
                     "overview", "browse", "nowPlaying", "seriesInventory", "discoverIds",
                     "poster", "favorite", "episodes", "subtitle", "playItem", "progress",
                     "cast", "serverStatus", "webosOnline", "refresh"]
     input: dict = Field(default_factory=dict)
+
+
+class Coordinates(Input):
+    lat: float = Field(ge=-90, le=90)
+    lon: float = Field(ge=-180, le=180)
+
+
+class Weather(Input):
+    action: Literal["search", "current"]
+    input: Coordinates | str

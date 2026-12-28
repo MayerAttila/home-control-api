@@ -23,8 +23,21 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"))
 
+    async def test_weather(self):
+        for action, value in [("search", "Budapest"), ("current", {"lat": 47.50123, "lon": 19.04567})]:
+            r = await self.client.post("/api/v1/weather", json={"action": action, "input": value}, headers=AUTH)
+            self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["result"]["temp"], 2)
+        self.assertEqual(self.calls[-1].url.params["latitude"], "47.5")
+        self.assertNotIn("authorization", self.calls[-1].headers)
+
     def handle(self, request):
         self.calls.append(request)
+        if request.url.host == "geocoding-api.open-meteo.com":
+            return httpx.Response(200, json={"results": []})
+        if request.url.host == "api.open-meteo.com":
+            return httpx.Response(200, json={"current": dict(temperature_2m=1.6, weather_code=0, is_day=1,
+                                                         wind_speed_10m=2, relative_humidity_2m=55)})
         if request.url.port == 8765:
             self.assertNotIn("authorization", request.headers)
             self.assertEqual(request.headers["host"], "127.0.0.1:8765")
@@ -65,7 +78,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
 
     async def test_contract(self):
         schema = (await self.client.get("/api/v1/openapi.json")).json()
-        self.assertEqual(len(schema["paths"]), 13)
+        self.assertEqual(len(schema["paths"]), 14)
         self.assertIn("security", schema["paths"]["/api/v1/media/downloads"]["post"])
         self.assertNotIn(MEDIA, str(schema))
         for route in ["monitor/status", "media/targets", "media/downloads"]:
