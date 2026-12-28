@@ -29,6 +29,10 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("authorization", request.headers)
             self.assertEqual(request.headers["host"], "127.0.0.1:8765")
             return httpx.Response(200, json=METRICS)
+        if request.url.port == 8789:
+            self.assertEqual(request.url.path, "/media/catalog")
+            self.assertEqual(request.headers["authorization"], "Bearer " + MEDIA)
+            return httpx.Response(200, json={"cards": [], "configured": True, "token": MEDIA})
         self.assertEqual(request.url.port, 8787)
         self.assertEqual(request.headers["authorization"], "Bearer " + MEDIA)
         if self.failure:
@@ -61,7 +65,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
 
     async def test_contract(self):
         schema = (await self.client.get("/api/v1/openapi.json")).json()
-        self.assertEqual(len(schema["paths"]), 10)
+        self.assertEqual(len(schema["paths"]), 11)
         self.assertIn("security", schema["paths"]["/api/v1/media/downloads"]["post"])
         self.assertNotIn(MEDIA, str(schema))
         for route in ["monitor/status", "media/targets", "media/downloads"]:
@@ -85,6 +89,16 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             self.assertIn("error", r.json())
         self.assertEqual((await self.client.get("/api/v1/other", headers=AUTH)).status_code, 404)
         self.assertFalse(self.calls)
+
+    async def test_catalog(self):
+        for body in [{"feed":"movie","filters":{"genre":"7"}}, {"detail":"tv:3","season":0},
+                     {"feed":"tv","options":"provider"}, {"trailer":"movie:9"}]:
+            result = await self.client.post("/api/v1/media/catalog", json=body, headers=AUTH)
+            self.assertEqual(result.json(), {"cards": [], "configured": True})
+        for body in [{"token":"secret"}, {"detail":"../"}, {"feed":"bad"}]:
+            result = await self.client.post("/api/v1/media/catalog", json=body, headers=AUTH)
+            self.assertEqual(result.status_code, 422)
+        self.assertEqual(len(self.calls), 4)
 
     async def test_binary_limits(self):
         path = "/api/v1/media/uploads/movies"

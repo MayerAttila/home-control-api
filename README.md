@@ -26,6 +26,7 @@ A szerver csak helyben figyeljen. Távolról SSH-alagúton keresztül használd.
 | GET | /health/live | Az API fut |
 | GET | /health/ready | A Media targets és a Monitor status válasza érvényes. Részleges kieséskor 503 és szolgáltatásonkénti állapot |
 | GET | /api/v1/monitor/status | CPU, memória, tárhely, szolgáltatások |
+| POST | /api/v1/media/catalog | Filmek, sorozatok, szűrők, adatlapok és premierek. [Katalógus](https://github.com/MayerAttila/home-control-media/tree/main/catalog) |
 | GET | /api/v1/media/transfers | Teljes qBittorrent-lista, a kézi feltöltésekkel együtt |
 | POST | /api/v1/media/uploads/{folder} | movies vagy series, nyers torrentfájl, application/octet-stream, legfeljebb 10 MiB, Content-Length kötelező |
 | POST | /api/v1/media/transfers/control | id és action (start vagy stop) a teljes listához |
@@ -37,4 +38,4 @@ A szerver csak helyben figyeljen. Távolról SSH-alagúton keresztül használd.
 
 A hibaválasz mezői az error.code, error.message és error.service. A kliens hitelesítési hibája 401, a hibás bemenet 413 vagy 422, az üzleti ütközés 409, a hibás belső válasz 502, a kiesés 503, az időtúllépés 504. Bizonytalan indításnál előbb ellenőrizd a feladatlistát. Az API nem küld újra műveletet. A readiness a két szolgáltatás elérését igazolja, nem teszteli a külső fiókokat.
 
-Belső címek a Jetsonon: Media 127.0.0.1:8787, Monitor 127.0.0.1:8765. Az API nem továbbítja a klienskulcsot. A [parent telepítési útmutató](https://github.com/MayerAttila/home-control/tree/main/infrastructure/jetson-api) tartalmazza a systemd indítást és a teljes HTTP-próbát.
+Belső címek a Jetsonon: Media 127.0.0.1:8787, Monitor 127.0.0.1:8765, opcionális Media katalógus 127.0.0.1:8789. A katalógus külön tesztelhető a POST /api/v1/media/catalog útvonalon a `{"feed":"trending"}` törzzsel. Nem része a readiness ellenőrzésnek. Az API nem továbbítja a klienskulcsot. A [parent telepítési útmutató](https://github.com/MayerAttila/home-control/tree/main/infrastructure/jetson-api) tartalmazza a systemd indítást és a teljes HTTP-próbát.

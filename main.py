@@ -41,7 +41,7 @@ def create_app(transport=None):
             app.state.client = client
             yield
 
-    app = FastAPI(title="Home Control", version="1.1.0", lifespan=lifespan,
+    app = FastAPI(title="Home Control", version="1.2.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
 
     @app.middleware("http")
@@ -83,7 +83,7 @@ def create_app(transport=None):
     async def upstream(path, schema, body=None, timeout=20):
         monitor = path == "/status"
         service = "monitor" if monitor else "media"
-        port = 8765 if monitor else 8787
+        port = 8765 if monitor else (8789 if path == "/media/catalog" else 8787)
         headers = {} if monitor else {"Authorization": "Bearer " + internal}
         binary = isinstance(body, bytes)
         if binary:
@@ -169,6 +169,13 @@ def create_app(transport=None):
     @routes.post("/api/v1/media/transfers/control", tags=["media"])
     async def transfer_control(body: m.TransferControl) -> m.Done:
         return await upstream("/media/transfers/control", m.Done, body)
+
+    @routes.post("/api/v1/media/catalog", tags=["media"], response_model_exclude_unset=True)
+    async def catalog(body: m.CatalogFeed | m.CatalogOptions | m.CatalogDetail | m.CatalogTrailer) -> m.Catalog:
+        result = await upstream("/media/catalog", m.Catalog, body, timeout=23)
+        if result.error:
+            raise GatewayError(502, "catalog_error", "A katalógus nem érhető el. Ellenőrizd a Media beállításait.", "media")
+        return result
 
     app.include_router(routes)
     return app

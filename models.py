@@ -136,3 +136,50 @@ class Transfer(Output):
 
 class Transfers(Output):
     items: list[Transfer]
+
+
+class CatalogFilters(Input):
+    year: str = Field(default="", pattern=r"^[0-9]{0,4}$")
+    rating: str = Field(default="", pattern=r"^[0-9]{0,2}$")
+    genre: str = Field(default="", pattern=r"^[0-9]{0,6}$")
+    provider: str = Field(default="", pattern=r"^[0-9]{0,6}$")
+
+
+class CatalogFeed(Input):
+    feed: Literal["trending", "movie", "tv", "soon", "seriesSoon"] = "trending"
+    query: str = Field(default="", max_length=512)
+    filters: CatalogFilters | None = None
+
+
+class CatalogOptions(Input):
+    feed: Literal["movie", "tv"]
+    options: Literal["genre", "provider"]
+
+
+class CatalogTrailer(Input):
+    trailer: str = Field(pattern=r"^(movie|tv):[1-9][0-9]{0,9}$")
+
+
+class CatalogDetail(Input):
+    detail: str = Field(pattern=r"^(movie|tv):[1-9][0-9]{0,9}$")
+    upcoming: bool = False
+    season: int | None = Field(default=None, ge=0, le=9999)
+
+
+class Catalog(Output):
+    configured: bool = False
+    demo: bool = False
+    offline: bool = False
+    source: str | None = None
+    cards: list[dict] | None = None
+    info: dict | None = None
+    filterOptions: list[dict] | None = None
+    video: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
+    episodes: list[dict] | None = None
+    premiere: str | None = None
+    local: bool | None = None
+    next: dict | None = None
+    last: dict | None = None
+    seasons: list[dict] | None = None
+    warning: str | None = None
+    error: str | None = None
