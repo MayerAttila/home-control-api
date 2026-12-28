@@ -47,7 +47,7 @@ def create_app(transport=None):
     @app.middleware("http")
     async def guard(request: Request, call_next):
         upload = request.url.path in ("/api/v1/media/uploads/movies", "/api/v1/media/uploads/series")
-        limit = 10485760 if upload else 4096
+        limit = 10485760 if upload else (1048576 if request.url.path == "/api/v1/media/jellyfin" else 4096)
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
         auth = request.headers.get("authorization", "").encode()
         if not public and not hmac.compare_digest(auth, ("Bearer " + token).encode()):

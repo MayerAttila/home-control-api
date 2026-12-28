@@ -186,7 +186,7 @@ class Catalog(Output):
 
 
 class Jellyfin(Input):
-    action: Literal["profile", "login", "check", "cancelLogin", "logout", "selectProfile",
+    action: Literal["personal", "profile", "login", "check", "cancelLogin", "logout", "selectProfile",
                     "overview", "browse", "nowPlaying", "seriesInventory", "discoverIds",
                     "poster", "favorite", "episodes", "subtitle", "playItem", "progress",
                     "cast", "serverStatus", "webosOnline", "refresh"]
