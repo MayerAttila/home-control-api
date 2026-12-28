@@ -78,7 +78,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
 
     async def test_contract(self):
         schema = (await self.client.get("/api/v1/openapi.json")).json()
-        self.assertEqual(len(schema["paths"]), 15)
+        self.assertEqual(len(schema["paths"]), 18)
         self.assertIn("security", schema["paths"]["/api/v1/media/downloads"]["post"])
         self.assertNotIn(MEDIA, str(schema))
         for route in ["monitor/status", "media/targets", "media/downloads"]:

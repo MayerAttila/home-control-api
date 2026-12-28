@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
 import models as m
+from sessions import Sessions, ENDPOINT
 
 
 class GatewayError(Exception):
@@ -45,13 +46,22 @@ def create_app(transport=None):
     app = FastAPI(title="Home Control", version="1.3.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
 
+    sessions = Sessions()
+    sessions.register(app)
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
         upload = request.url.path in ("/api/v1/media/uploads/movies", "/api/v1/media/uploads/series")
         limit = 10485760 if upload else (1048576 if request.url.path == "/api/v1/media/jellyfin" else 4096)
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
         auth = request.headers.get("authorization", "").encode()
-        if not public and not hmac.compare_digest(auth, ("Bearer " + token).encode()):
+        browser = sessions.authenticate(request) if not public and not auth else None
+        if browser and browser != "login":
+            request.state.browser = browser
+            request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() != b"x-hc-client"]
+            request.scope["headers"].append((b"x-hc-client", browser["client"].encode()))
+        bearer = not request.url.path.startswith(ENDPOINT) and hmac.compare_digest(auth, ("Bearer " + token).encode())
+        if not public and not browser and not bearer:
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
         elif request.method == "POST" and (
             "transfer-encoding" in request.headers or
