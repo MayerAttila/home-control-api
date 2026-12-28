@@ -7,9 +7,9 @@ from typing import Literal
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import APIRouter, Body, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Body, Depends, Header, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPBearer
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
@@ -41,7 +41,7 @@ def create_app(transport=None):
             app.state.client = client
             yield
 
-    app = FastAPI(title="Home Control", version="1.2.0", lifespan=lifespan,
+    app = FastAPI(title="Home Control", version="1.3.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
 
     @app.middleware("http")
@@ -176,6 +176,51 @@ def create_app(transport=None):
         if result.error:
             raise GatewayError(502, "catalog_error", "A katalógus nem érhető el. Ellenőrizd a Media beállításait.", "media")
         return result
+
+    def jelly_headers(client_id):
+        return {"Authorization": "Bearer " + internal, "X-HC-Client": client_id}
+
+    @routes.post("/api/v1/media/jellyfin", tags=["media"])
+    async def jellyfin(body: m.Jellyfin, client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")) -> dict:
+        try:
+            r = await app.state.client.post("http://127.0.0.1:8790/media/jellyfin",
+                                            json=body.model_dump(), headers=jelly_headers(client_id), timeout=65)
+            r.raise_for_status()
+            return r.json()
+        except (ValueError, httpx.HTTPError):
+            raise GatewayError(503, "unavailable", "A Jellyfin szolgáltatás nem elérhető.", "media") from None
+
+    @routes.get("/api/v1/media/video/{item}", tags=["media"], response_class=StreamingResponse)
+    async def video(item: str, request: Request,
+                    client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")):
+        if not re.fullmatch(r"[a-fA-F0-9]{32}", item):
+            raise GatewayError(422, "invalid_request", "Hibás azonosító.")
+        headers = jelly_headers(client_id)
+        headers["Accept-Encoding"] = "identity"
+        if "range" in request.headers:
+            headers["Range"] = request.headers["range"]
+        params = {k: v for k, v in request.query_params.items() if k in ("audio", "source", "ticks")}
+        client = app.state.client
+        req = client.build_request("GET", "http://127.0.0.1:8790/media/video/" + item,
+                                   params=params, headers=headers, timeout=90)
+        try:
+            r = await client.send(req, stream=True)
+        except httpx.HTTPError:
+            raise GatewayError(503, "unavailable", "A videó nem érhető el.", "media") from None
+        if r.status_code not in (200, 206, 416):
+            await r.aclose()
+            raise GatewayError(502, "stream_error", "A videó nem játszható le.", "media")
+
+        async def chunks():
+            try:
+                async for chunk in r.aiter_raw():
+                    yield chunk
+            finally:
+                await r.aclose()
+
+        allowed = ("content-length", "content-type", "content-range", "accept-ranges")
+        return StreamingResponse(chunks(), status_code=r.status_code,
+                                 headers={k: v for k, v in r.headers.items() if k in allowed})
 
     app.include_router(routes)
     return app

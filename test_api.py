@@ -65,7 +65,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
 
     async def test_contract(self):
         schema = (await self.client.get("/api/v1/openapi.json")).json()
-        self.assertEqual(len(schema["paths"]), 11)
+        self.assertEqual(len(schema["paths"]), 13)
         self.assertIn("security", schema["paths"]["/api/v1/media/downloads"]["post"])
         self.assertNotIn(MEDIA, str(schema))
         for route in ["monitor/status", "media/targets", "media/downloads"]:
@@ -99,6 +99,12 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             result = await self.client.post("/api/v1/media/catalog", json=body, headers=AUTH)
             self.assertEqual(result.status_code, 422)
         self.assertEqual(len(self.calls), 4)
+
+    async def test_jellyfin_client_required(self):
+        for action, extra in [("profile", {}), ("fetch", {"X-HC-Client":"a"*64})]:
+            r = await self.client.post("/api/v1/media/jellyfin", json={"action":action}, headers={**AUTH,**extra})
+            self.assertEqual(r.status_code, 422)
+        self.assertFalse(self.calls)
 
     async def test_binary_limits(self):
         path = "/api/v1/media/uploads/movies"

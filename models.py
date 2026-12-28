@@ -183,3 +183,11 @@ class Catalog(Output):
     seasons: list[dict] | None = None
     warning: str | None = None
     error: str | None = None
+
+
+class Jellyfin(Input):
+    action: Literal["profile", "login", "check", "cancelLogin", "logout", "selectProfile",
+                    "overview", "browse", "nowPlaying", "seriesInventory", "discoverIds",
+                    "poster", "favorite", "episodes", "subtitle", "playItem", "progress",
+                    "cast", "serverStatus", "webosOnline", "refresh"]
+    input: dict = Field(default_factory=dict)
