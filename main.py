@@ -30,6 +30,7 @@ def problem(exc):
 
 def create_app(transport=None):
     token = os.environ.get("HC_API_TOKEN", "")
+    devices = os.environ.get("HC_DEVICES_TOKEN", "")
     internal = os.environ.get("HC_MEDIA_TOKEN", "")
     if token == internal or not all(re.fullmatch(r"[!-~]{32,256}", x) for x in (token, internal)):
         raise RuntimeError("HC_API_TOKEN és HC_MEDIA_TOKEN szükséges, két különböző 32–256 karakteres kulcs.")
@@ -187,6 +188,19 @@ def create_app(transport=None):
 
     def jelly_headers(client_id):
         return {"Authorization": "Bearer " + internal, "X-HC-Client": client_id}
+
+    @routes.post("/api/v1/devices/tv", tags=["devices"])
+    async def tv(body: m.Television, client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")) -> dict:
+        if not re.fullmatch(r"[!-~]{32,256}", devices) or devices in (token, internal):
+            raise GatewayError(503, "devices_unconfigured", "A Devices szolgáltatás nincs beállítva.")
+        try:
+            r = await app.state.client.post("http://127.0.0.1:8791/devices/tv",
+                                            headers={"Authorization": "Bearer " + devices, "X-HC-Client": client_id},
+                                            json=body.model_dump(exclude_none=True), timeout=240)
+            r.raise_for_status()
+            return r.json()
+        except (ValueError, httpx.HTTPError):
+            raise GatewayError(503, "unavailable", "A Devices szolgáltatás nem elérhető.") from None
 
     @routes.post("/api/v1/media/jellyfin", tags=["media"])
     async def jellyfin(body: m.Jellyfin, client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")) -> dict:

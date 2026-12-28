@@ -201,3 +201,16 @@ class Coordinates(Input):
 class Weather(Input):
     action: Literal["search", "current"]
     input: Coordinates | str
+
+
+class RemoteCommand(Input):
+    kind: Literal["catalog", "key", "volume", "input", "launch"]
+    value: str | int | None = None
+
+
+class Television(Input):
+    action: Literal["paired", "status", "discover", "serverStatus", "jellyfin", "jellyfinAddress",
+                    "netflix", "off", "wake", "pair", "up", "down", "mute", "sound", "openMedia"] | RemoteCommand
+    ip: str | None = None
+    mac: str | None = None
+    mediaUrl: str | None = None
