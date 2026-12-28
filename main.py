@@ -1,10 +1,15 @@
 """Home Control client API. All device and media policy stays downstream."""
 import asyncio
+import json
+import logging
+import secrets
+import time
 import hmac
 import os
 import re
 from typing import Literal
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 import httpx
 from fastapi import APIRouter, Body, Depends, Header, FastAPI, Request, Response
@@ -16,6 +21,21 @@ from starlette.exceptions import HTTPException
 
 import models as m
 from sessions import Sessions, ENDPOINT
+
+
+log = logging.getLogger("home_control.api")
+if os.getenv("HC_LOG_REQUESTS") == "1":
+    log.setLevel(logging.INFO)
+    log.addHandler(logging.StreamHandler())
+    log.propagate = False
+
+
+trace = ContextVar("request_id", default="")
+
+
+async def identify(request):
+    if request.url.host == "127.0.0.1" and trace.get():
+        request.headers["X-Request-ID"] = trace.get()
 
 
 class GatewayError(Exception):
@@ -39,11 +59,11 @@ def create_app(transport=None):
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, trust_env=False,
-                                     follow_redirects=False, timeout=20) as client:
+                                     event_hooks={"request": [identify]}, follow_redirects=False, timeout=20) as client:
             app.state.client = client
             yield
 
-    app = FastAPI(title="Home Control", version="1.3.0", lifespan=lifespan,
+    app = FastAPI(title="Home Control", version="1.4.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
 
     sessions = Sessions()
@@ -51,6 +71,9 @@ def create_app(transport=None):
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        started = time.monotonic()
+        request_id = secrets.token_hex(12)
+        trace.set(request_id)
         upload = request.url.path in ("/api/v1/media/uploads/movies", "/api/v1/media/uploads/series")
         limit = 10485760 if upload else (1048576 if request.url.path == "/api/v1/media/jellyfin" else 4096)
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
@@ -77,6 +100,14 @@ def create_app(transport=None):
             except Exception:
                 result = problem(GatewayError(500, "internal_error", "Belső API-hiba."))
         result.headers["Cache-Control"] = "no-store"
+        result.headers["X-Request-ID"] = request_id
+        if result.status_code >= 400 or os.getenv("HC_LOG_REQUESTS") == "1":
+            # Never log raw URLs, request bodies, credentials or upstream exceptions.
+            event = dict(service="api", request_id=request_id, status=result.status_code,
+                         route=getattr(request.scope.get("route"), "path", "unmatched"),
+                         duration_ms=round((time.monotonic() - started) * 1000))
+            log.log(logging.ERROR if result.status_code >= 500 else
+                    logging.WARNING if result.status_code >= 400 else logging.INFO, json.dumps(event))
         return result
 
     @app.exception_handler(GatewayError)

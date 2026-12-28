@@ -10,6 +10,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from pydantic import BaseModel
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
@@ -20,6 +21,28 @@ LIFETIME = 30 * 86400
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+class Device(BaseModel):
+    id: str
+    name: str
+    expires: int
+
+
+class SessionInfo(BaseModel):
+    id: str
+    csrf: str
+    expires: int
+    devices: list[Device]
+
+
+class Login(BaseModel):
+    code: str
+    name: str
+
+
+class Revoke(BaseModel):
+    id: str
 
 
 class Sessions:
@@ -91,14 +114,11 @@ class Sessions:
 
     def register(self, app):
         @app.post(ENDPOINT + "/login", tags=["session"])
-        async def login(request: Request, body: dict):
-            code, name = body.get("code"), body.get("name")
-            if not isinstance(code, str) or not isinstance(name, str):
-                return JSONResponse({}, 422)
-            return self.login(code, name, request.cookies.get(COOKIE, ""))
+        async def login(request: Request, body: Login):
+            return self.login(body.code, body.name, request.cookies.get(COOKIE, ""))
 
         @app.get(ENDPOINT, tags=["session"])
-        async def current(request: Request):
+        async def current(request: Request) -> SessionInfo:
             user = request.state.browser
             with self.db() as db:
                 rows = db.execute("SELECT id,name,expires FROM sessions WHERE expires>? ORDER BY expires DESC",
@@ -106,11 +126,9 @@ class Sessions:
             return dict(id=user["id"], csrf=user["csrf"], expires=user["expires"], devices=[dict(r) for r in rows])
 
         @app.post(ENDPOINT + "/revoke", tags=["session"])
-        async def revoke(request: Request, body: dict):
+        async def revoke(request: Request, body: Revoke):
             user = request.state.browser
-            target = body.get("id")
-            if not isinstance(target, str):
-                return JSONResponse({}, 422)
+            target = body.id
             with self.db() as db:
                 db.execute("DELETE FROM sessions WHERE id=?", (target,))
             response = JSONResponse({"ok": True})

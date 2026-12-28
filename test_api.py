@@ -23,6 +23,20 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"))
 
+    async def test_error_log_is_redacted(self):
+        with self.assertLogs("home_control.api", "WARNING") as logs:
+            response = await self.client.get("/api/v1/media/video/private-item?key=private-value",
+                                             headers={"Authorization": "Bearer private-token"})
+        self.assertEqual(response.status_code, 401)
+        self.assertIn(response.headers["x-request-id"], logs.output[0])
+        self.assertNotIn("private-", logs.output[0])
+
+    async def test_request_id_is_forwarded_only_internally(self):
+        r = await self.client.get("/api/v1/monitor/status", headers=AUTH)
+        self.assertEqual(self.calls[-1].headers["x-request-id"], r.headers["x-request-id"])
+        await self.client.post("/api/v1/weather", json={"action": "search", "input": "Budapest"}, headers=AUTH)
+        self.assertNotIn("x-request-id", self.calls[-1].headers)
+
     async def test_weather(self):
         for action, value in [("search", "Budapest"), ("current", {"lat": 47.50123, "lon": 19.04567})]:
             r = await self.client.post("/api/v1/weather", json={"action": action, "input": value}, headers=AUTH)
