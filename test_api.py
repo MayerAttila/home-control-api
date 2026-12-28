@@ -1,0 +1,108 @@
+import os
+import unittest
+from unittest.mock import patch
+
+import httpx
+from main import create_app
+
+API = "A" * 40
+MEDIA = "B" * 40
+HASH = "f" * 40
+AUTH = {"Authorization": "Bearer " + API}
+METRICS = dict(version=1, cpu=1, memory=10, uptime=100, temp=None, gpu=None,
+               total=0, free=0, services={"Jellyfin": False}, connected=False, remote="")
+
+
+class Gateway(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.calls = []
+        self.failure = None
+        with patch.dict(os.environ, HC_API_TOKEN=API, HC_MEDIA_TOKEN=MEDIA):
+            app = create_app(httpx.MockTransport(self.handle))
+        await self.enterAsyncContext(app.router.lifespan_context(app))
+        self.client = await self.enterAsyncContext(httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"))
+
+    def handle(self, request):
+        self.calls.append(request)
+        if request.url.port == 8765:
+            self.assertNotIn("authorization", request.headers)
+            self.assertEqual(request.headers["host"], "127.0.0.1:8765")
+            return httpx.Response(200, json=METRICS)
+        self.assertEqual(request.url.port, 8787)
+        self.assertEqual(request.headers["authorization"], "Bearer " + MEDIA)
+        if self.failure:
+            if isinstance(self.failure, Exception):
+                raise self.failure
+            return self.failure
+        result = {
+            ("GET", "/media/targets"): {"targets": [], "secret": MEDIA},
+            ("GET", "/media/downloads"): {"jobs": []},
+            ("POST", "/media/releases/search"): {"releases": []},
+            ("POST", "/media/downloads"): {"accepted": True, "id": HASH},
+            ("POST", "/media/control"): {"ok": True},
+        }
+        return httpx.Response(200, json=result[request.method, request.url.path])
+
+    async def test_config(self):
+        with patch.dict(os.environ, HC_API_TOKEN=MEDIA, HC_MEDIA_TOKEN=MEDIA):
+            with self.assertRaises(RuntimeError):
+                create_app()
+
+    async def test_health(self):
+        self.assertEqual((await self.client.get("/health/live")).json(), {"ok": True})
+        self.assertFalse(self.calls)
+        self.assertTrue((await self.client.get("/health/ready", headers=AUTH)).json()["ready"])
+
+    async def test_auth(self):
+        for headers in [{}, {"authorization": "Bearer " + MEDIA}]:
+            self.assertEqual((await self.client.get("/health/ready", headers=headers)).status_code, 401)
+        self.assertFalse(self.calls)
+
+    async def test_contract(self):
+        schema = (await self.client.get("/api/v1/openapi.json")).json()
+        self.assertEqual(len(schema["paths"]), 7)
+        self.assertIn("security", schema["paths"]["/api/v1/media/downloads"]["post"])
+        self.assertNotIn(MEDIA, str(schema))
+        for route in ["monitor/status", "media/targets", "media/downloads"]:
+            r = await self.client.get("/api/v1/" + route, headers=AUTH)
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertNotIn(MEDIA, r.text)
+        for route, body in [
+            ("releases/search", dict(id="tv:1", title="Példa", season=0, episode=1)),
+            ("releases/search", dict(id="movie:1", title="Film", year="2020")),
+            ("downloads", dict(releaseId="sample", targetId="movies")),
+            ("control", dict(id=HASH, action="stop")),
+        ]:
+            r = await self.client.post("/api/v1/media/" + route, headers=AUTH, json=body)
+            self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(len(self.calls), 7)
+
+    async def test_reject(self):
+        for data, code in [(dict(id=HASH, action="delete"), 422), ({"x":"x"*4096}, 413)]:
+            r = await self.client.post("/api/v1/media/control", headers=AUTH, json=data)
+            self.assertEqual(r.status_code, code)
+            self.assertIn("error", r.json())
+        self.assertEqual((await self.client.get("/api/v1/other", headers=AUTH)).status_code, 404)
+        self.assertFalse(self.calls)
+
+    async def test_unavailable(self):
+        self.failure = httpx.ConnectError("offline")
+        r = await self.client.get("/health/ready", headers=AUTH)
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json()["services"], dict(media=False, monitor=True))
+        self.assertEqual((await self.client.get("/api/v1/monitor/status", headers=AUTH)).json(), METRICS)
+
+    async def test_failures(self):
+        for fault, status in [(httpx.ReadTimeout("timeout"), 504),
+                              (httpx.Response(401), 502),
+                              (httpx.Response(409, text=MEDIA), 409),
+                              (httpx.Response(200, text=MEDIA), 502)]:
+            self.calls.clear()
+            self.failure = fault
+            r = await self.client.post("/api/v1/media/downloads", headers=AUTH,
+                                 json=dict(releaseId="sample", targetId="movies"))
+            self.assertEqual(r.status_code, status, r.text)
+            self.assertEqual(r.json()["error"]["service"], "media")
+            self.assertNotIn(MEDIA, r.text)
+            self.assertEqual(len(self.calls), 1)

@@ -1,0 +1,152 @@
+"""Home Control client API. All device and media policy stays downstream."""
+import asyncio
+import hmac
+import os
+import re
+from contextlib import asynccontextmanager
+
+import httpx
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.security import HTTPBearer
+from pydantic import ValidationError
+from starlette.exceptions import HTTPException
+
+import models as m
+
+
+class GatewayError(Exception):
+    def __init__(self, status, code, message, service=None):
+        self.status = status
+        self.error = m.Problem(code=code, message=message, service=service)
+
+
+def problem(exc):
+    return JSONResponse(m.Error(error=exc.error).model_dump(), exc.status,
+                        headers={"WWW-Authenticate": "Bearer"} if exc.status == 401 else {})
+
+
+def create_app(transport=None):
+    token = os.environ.get("HC_API_TOKEN", "")
+    internal = os.environ.get("HC_MEDIA_TOKEN", "")
+    if token == internal or not all(re.fullmatch(r"[!-~]{32,256}", x) for x in (token, internal)):
+        raise RuntimeError("HC_API_TOKEN és HC_MEDIA_TOKEN szükséges, két különböző 32–256 karakteres kulcs.")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with httpx.AsyncClient(transport=transport, trust_env=False,
+                                     follow_redirects=False, timeout=20) as client:
+            app.state.client = client
+            yield
+
+    app = FastAPI(title="Home Control", version="1.0.0", lifespan=lifespan,
+                  docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
+
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        public = request.url.path in ("/health/live", "/api/v1/openapi.json")
+        auth = request.headers.get("authorization", "").encode()
+        if not public and not hmac.compare_digest(auth, ("Bearer " + token).encode()):
+            result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
+        elif request.method == "POST" and (
+            "transfer-encoding" in request.headers or
+            not re.fullmatch(r"[0-9]{1,4}", request.headers.get("content-length", "")) or
+            int(request.headers["content-length"]) > 4096
+        ):
+            result = problem(GatewayError(413, "body_limit", "Legfeljebb 4096 bájt küldhető megadott hosszal."))
+        else:
+            try:
+                result = await call_next(request)
+            except Exception:
+                result = problem(GatewayError(500, "internal_error", "Belső API-hiba."))
+        result.headers["Cache-Control"] = "no-store"
+        return result
+
+    @app.exception_handler(GatewayError)
+    async def downstream_error(request, exc):
+        return problem(exc)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return problem(GatewayError(422, "invalid_request", "Ellenőrizd a kérést az API-leírás alapján."))
+
+    @app.exception_handler(HTTPException)
+    async def routing(request, exc):
+        return problem(GatewayError(exc.status_code, "http_error", "A kérés nem teljesíthető."))
+
+    async def upstream(path, schema, body=None, timeout=20):
+        monitor = path == "/status"
+        service = "monitor" if monitor else "media"
+        port = 8765 if monitor else 8787
+        headers = {} if monitor else {"Authorization": "Bearer " + internal}
+        try:
+            async with asyncio.timeout(timeout):
+                result = await app.state.client.request(
+                    "GET" if body is None else "POST", f"http://127.0.0.1:{port}{path}",
+                    headers=headers, json=body.model_dump(exclude_none=True) if body else None)
+            if result.status_code in (400, 409, 429):
+                raise GatewayError(result.status_code, "service_rejected",
+                                   "A szolgáltatás elutasította a kérést.", service)
+            if result.status_code in (401, 403):
+                raise GatewayError(502, "service_auth", "Hibás belső hitelesítés.", service)
+            if result.status_code == 503:
+                raise GatewayError(503, "unavailable", "A szolgáltatás nem elérhető.", service)
+            if result.status_code != 200:
+                raise GatewayError(502, "service_error", "Hibás szolgáltatásválasz.", service)
+            return schema.model_validate_json(result.content)
+        except (TimeoutError, httpx.TimeoutException):
+            raise GatewayError(504, "timeout", "Lejárt a válaszidő.", service) from None
+        except httpx.HTTPError:
+            raise GatewayError(503, "unavailable", "A szolgáltatás nem elérhető.", service) from None
+        except ValidationError:
+            raise GatewayError(502, "invalid_response", "Érvénytelen szolgáltatásválasz.", service) from None
+
+    @app.get("/health/live", tags=["health"])
+    async def live() -> m.Done:
+        return m.Done(ok=True)
+
+    routes = APIRouter(dependencies=[Depends(HTTPBearer(auto_error=False))],
+                       responses={code: {"model": m.Error} for code in
+                                  (400, 401, 409, 413, 422, 429, 500, 502, 503, 504)})
+
+    @routes.get("/health/ready", tags=["health"], responses={503: {"model": m.Readiness}})
+    async def ready(response: Response) -> m.Readiness:
+        async def probe(path, schema):
+            try:
+                await upstream(path, schema, timeout=5)
+                return True
+            except GatewayError:
+                return False
+        media, monitor = await asyncio.gather(probe("/media/targets", m.Targets),
+                                              probe("/status", m.Status))
+        if not (media and monitor):
+            response.status_code = 503
+        return m.Readiness(ready=media and monitor, services=dict(media=media, monitor=monitor))
+
+    @routes.get("/api/v1/monitor/status", tags=["monitor"])
+    async def status() -> m.Status:
+        return await upstream("/status", m.Status)
+
+    @routes.get("/api/v1/media/targets", tags=["media"])
+    async def targets() -> m.Targets:
+        return await upstream("/media/targets", m.Targets)
+
+    @routes.get("/api/v1/media/downloads", tags=["media"])
+    async def downloads() -> m.Downloads:
+        return await upstream("/media/downloads", m.Downloads)
+
+    @routes.post("/api/v1/media/releases/search", tags=["media"])
+    async def search(body: m.Movie | m.Series) -> m.Releases:
+        return await upstream("/media/releases/search", m.Releases, body)
+
+    @routes.post("/api/v1/media/downloads", tags=["media"])
+    async def add(body: m.Add) -> m.Accepted:
+        return await upstream("/media/downloads", m.Accepted, body, timeout=60)
+
+    @routes.post("/api/v1/media/control", tags=["media"])
+    async def control(body: m.Control) -> m.Done:
+        return await upstream("/media/control", m.Done, body)
+
+    app.include_router(routes)
+    return app
