@@ -19,13 +19,16 @@ A generált fejlesztői kulcsokkal önállóan elindul a szerver. Az élő Media
 
 ## HTTP szerződés
 
-A szerver csak helyben figyeljen. Távolról SSH-alagúton keresztül használd. Publikus a GET /health/live és a GET /api/v1/openapi.json. Minden más kéréshez szükséges az `Authorization: Bearer <HC_API_TOKEN>` fejléc. A POST törzse JSON, legfeljebb 4096 bájt, Content-Length fejléccel.
+A szerver csak helyben figyeljen. Távolról SSH-alagúton keresztül használd. Publikus a GET /health/live és a GET /api/v1/openapi.json. Minden más kéréshez szükséges az `Authorization: Bearer <HC_API_TOKEN>` fejléc. A kézi feltöltés kivételével a POST törzse JSON, legfeljebb 4096 bájt, Content-Length fejléccel.
 
 | Metódus | Útvonal | Eredmény vagy kérés |
 | --- | --- | --- |
 | GET | /health/live | Az API fut |
 | GET | /health/ready | A Media targets és a Monitor status válasza érvényes. Részleges kieséskor 503 és szolgáltatásonkénti állapot |
 | GET | /api/v1/monitor/status | CPU, memória, tárhely, szolgáltatások |
+| GET | /api/v1/media/transfers | Teljes qBittorrent-lista, a kézi feltöltésekkel együtt |
+| POST | /api/v1/media/uploads/{folder} | movies vagy series, nyers torrentfájl, application/octet-stream, legfeljebb 10 MiB, Content-Length kötelező |
+| POST | /api/v1/media/transfers/control | id és action (start vagy stop) a teljes listához |
 | GET | /api/v1/media/targets | Lemez és célmappák |
 | GET | /api/v1/media/downloads | Feladatok és állapotok |
 | POST | /api/v1/media/releases/search | `{"id":"movie:42","title":"Példa","year":"2020"}` vagy `{"id":"tv:42","title":"Példa","season":1,"episode":2}`. Évadcsomaghoz hagyd el az epizódot. |

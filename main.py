@@ -3,10 +3,11 @@ import asyncio
 import hmac
 import os
 import re
+from typing import Literal
 from contextlib import asynccontextmanager
 
 import httpx
-from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from fastapi import APIRouter, Body, Depends, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPBearer
@@ -40,21 +41,25 @@ def create_app(transport=None):
             app.state.client = client
             yield
 
-    app = FastAPI(title="Home Control", version="1.0.0", lifespan=lifespan,
+    app = FastAPI(title="Home Control", version="1.1.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
 
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        upload = request.url.path in ("/api/v1/media/uploads/movies", "/api/v1/media/uploads/series")
+        limit = 10485760 if upload else 4096
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
         auth = request.headers.get("authorization", "").encode()
         if not public and not hmac.compare_digest(auth, ("Bearer " + token).encode()):
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
         elif request.method == "POST" and (
             "transfer-encoding" in request.headers or
-            not re.fullmatch(r"[0-9]{1,4}", request.headers.get("content-length", "")) or
-            int(request.headers["content-length"]) > 4096
+            not re.fullmatch(r"[0-9]{1,8}", request.headers.get("content-length", "")) or
+            int(request.headers["content-length"]) > limit
         ):
-            result = problem(GatewayError(413, "body_limit", "Legfeljebb 4096 bájt küldhető megadott hosszal."))
+            result = problem(GatewayError(413, "body_limit", f"Legfeljebb {limit} bájt küldhető megadott hosszal."))
+        elif upload and request.headers.get("content-type") != "application/octet-stream":
+            result = problem(GatewayError(415, "media_type", "Bináris torrentfájl szükséges."))
         else:
             try:
                 result = await call_next(request)
@@ -80,11 +85,15 @@ def create_app(transport=None):
         service = "monitor" if monitor else "media"
         port = 8765 if monitor else 8787
         headers = {} if monitor else {"Authorization": "Bearer " + internal}
+        binary = isinstance(body, bytes)
+        if binary:
+            headers["Content-Type"] = "application/octet-stream"
         try:
             async with asyncio.timeout(timeout):
                 result = await app.state.client.request(
                     "GET" if body is None else "POST", f"http://127.0.0.1:{port}{path}",
-                    headers=headers, json=body.model_dump(exclude_none=True) if body else None)
+                    headers=headers, content=body if binary else None,
+                    json=body.model_dump(exclude_none=True) if body and not binary else None)
             if result.status_code in (400, 409, 429):
                 raise GatewayError(result.status_code, "service_rejected",
                                    "A szolgáltatás elutasította a kérést.", service)
@@ -147,6 +156,19 @@ def create_app(transport=None):
     @routes.post("/api/v1/media/control", tags=["media"])
     async def control(body: m.Control) -> m.Done:
         return await upstream("/media/control", m.Done, body)
+
+    @routes.get("/api/v1/media/transfers", tags=["media"])
+    async def transfers() -> m.Transfers:
+        return await upstream("/media/transfers", m.Transfers)
+
+    @routes.post("/api/v1/media/uploads/{folder}", tags=["media"], responses={415: {"model": m.Error}})
+    async def upload(folder: Literal["movies", "series"],
+                     body: bytes = Body(media_type="application/octet-stream")) -> m.Accepted:
+        return await upstream("/media/uploads/" + folder, m.Accepted, body, timeout=90)
+
+    @routes.post("/api/v1/media/transfers/control", tags=["media"])
+    async def transfer_control(body: m.TransferControl) -> m.Done:
+        return await upstream("/media/transfers/control", m.Done, body)
 
     app.include_router(routes)
     return app

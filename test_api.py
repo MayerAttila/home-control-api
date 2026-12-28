@@ -61,7 +61,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
 
     async def test_contract(self):
         schema = (await self.client.get("/api/v1/openapi.json")).json()
-        self.assertEqual(len(schema["paths"]), 7)
+        self.assertEqual(len(schema["paths"]), 10)
         self.assertIn("security", schema["paths"]["/api/v1/media/downloads"]["post"])
         self.assertNotIn(MEDIA, str(schema))
         for route in ["monitor/status", "media/targets", "media/downloads"]:
@@ -84,6 +84,19 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, code)
             self.assertIn("error", r.json())
         self.assertEqual((await self.client.get("/api/v1/other", headers=AUTH)).status_code, 404)
+        self.assertFalse(self.calls)
+
+    async def test_binary_limits(self):
+        path = "/api/v1/media/uploads/movies"
+        headers = {**AUTH, "Content-Type": "application/octet-stream"}
+        for url, content, auth, code in [
+            (path, b"data", {}, 401),
+            (path, b"data", AUTH, 415),
+            (path, bytes(10485761), headers, 413),
+            (path.replace("movies", "other"), b"data", headers, 422),
+        ]:
+            r = await self.client.post(url, headers=auth, content=content)
+            self.assertEqual(r.status_code, code)
         self.assertFalse(self.calls)
 
     async def test_unavailable(self):

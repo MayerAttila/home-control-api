@@ -28,7 +28,7 @@ class Add(Input):
 
 
 class Control(Input):
-    id: str = Field(pattern=r"^[0-9a-f]{40}$")
+    id: str = Field(pattern=r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
     action: Literal["start", "stop", "refresh"]
 
 
@@ -117,3 +117,22 @@ class Error(BaseModel):
 class Readiness(BaseModel):
     ready: bool
     services: dict[str, bool]
+
+
+class TransferControl(Control):
+    action: Literal["start", "stop"]
+
+
+class Transfer(Output):
+    hash: str
+    name: str
+    state: str
+    progress: float
+    size: int
+    dlspeed: int
+    upspeed: int
+    save_path: str
+
+
+class Transfers(Output):
+    items: list[Transfer]
