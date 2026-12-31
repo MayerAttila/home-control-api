@@ -124,7 +124,61 @@ class TransferControl(Control):
     action: Literal["start", "stop"]
 
 
+AcquisitionAction = Literal["status", "request"]
+
+
+class Acquisition(Input):
+    owner: str = Field(pattern=r"^[a-f0-9]{32}$")
+    id: str = Field(pattern=r"^(movie|tv):[1-9][0-9]{0,9}$")
+    season: int | None = Field(default=None, ge=1, le=9999)
+    confirmed: bool = False
+
+
+class AcquisitionResult(Output):
+    ok: Literal[True]
+    acquisition: Literal["available", "pending", "requested", "partial", "new", "manual"]
+
+
+class LibraryPart(Input):
+    owner: str = Field(pattern=r"^[a-f0-9]{32}$")
+    op: Literal["preview", "begin", "chunk", "finish", "abort"]
+    rows: list[dict] | None = None
+    row: dict | None = None
+    dest: str | None = None
+    id: str | None = None
+    offset: int | None = Field(default=None, ge=0)
+    data: str | None = Field(default=None, max_length=699052)
+    digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+class Tracker(Output):
+    host: str
+    dns: bool
+    status: int
+
+
+class Playable(Output):
+    id: str
+    season: int | None = None
+    episode: int | None = None
+
+
+class Flow(Output):
+    stage: str
+    total: int | None = None
+    linked: int | None = None
+    retry: bool | None = None
+    playable: list[Playable] | None = None
+
+
 class Transfer(Output):
+    trackers: list[Tracker] | None = None
+    flow: Flow | None = None
+    uploaded: int | None = None
+    ratio: float | None = None
+    seeding_time: int | None = None
+    eta: int | None = None
+    added_on: int | None = None
     hash: str
     name: str
     state: str

@@ -50,7 +50,13 @@ def problem(exc):
 
 
 def create_app(transport=None):
-    read_only = os.getenv("HC_ACCESS") == "monitor-targets"
+    access = os.getenv("HC_ACCESS", "")
+    if access not in ("", "monitor-targets", "paired-media"):
+        raise RuntimeError("Unknown HC_ACCESS mode")
+    read_only = access == "monitor-targets"
+    paired = access == "paired-media"
+    if paired:
+        import paired_media
     token = os.environ.get("HC_API_TOKEN", "")
     devices = os.environ.get("HC_DEVICES_TOKEN", "")
     internal = os.environ.get("HC_MEDIA_TOKEN", "")
@@ -77,6 +83,9 @@ def create_app(transport=None):
         trace.set(request_id)
         upload = request.url.path in ("/api/v1/media/uploads/movies", "/api/v1/media/uploads/series")
         limit = 10485760 if upload else (1048576 if request.url.path == "/api/v1/media/jellyfin" else 4096)
+        web = paired and request.url.path.startswith("/api/v1/media/seerr/")
+        if web or request.url.path == "/api/v1/media/import":
+            limit = 2097152
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
         auth = request.headers.get("authorization", "").encode()
         browser = sessions.authenticate(request) if not public and not auth else None
@@ -87,13 +96,16 @@ def create_app(transport=None):
         bearer = not request.url.path.startswith(ENDPOINT) and hmac.compare_digest(auth, ("Bearer " + token).encode())
         if not public and not browser and not bearer:
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
+        elif paired and request.url.path != "/health/live" and (
+                not bearer or not paired_media.allowed(request.method, request.url.path)):
+            result = problem(GatewayError(403, "restricted", "Ez a művelet nem érhető el."))
         elif read_only and (request.method != "GET" or request.url.path not in {
                 "/health/live", "/health/ready", "/api/v1/monitor/status", "/api/v1/media/targets"}):
             result = problem(GatewayError(403, "read_only", "Ebben az üzemmódban a kérés nem engedélyezett."))
-        elif request.method == "POST" and (
+        elif (request.method == "POST" or web) and (
             "transfer-encoding" in request.headers or
-            not re.fullmatch(r"[0-9]{1,8}", request.headers.get("content-length", "")) or
-            int(request.headers["content-length"]) > limit
+            not re.fullmatch(r"[0-9]{1,8}", request.headers.get("content-length", "0" if web else "")) or
+            int(request.headers.get("content-length", "0")) > limit
         ):
             result = problem(GatewayError(413, "body_limit", f"Legfeljebb {limit} bájt küldhető megadott hosszal."))
         elif upload and request.headers.get("content-type") != "application/octet-stream":
@@ -138,7 +150,7 @@ def create_app(transport=None):
             async with asyncio.timeout(timeout):
                 result = await app.state.client.request(
                     "GET" if body is None else "POST", f"http://127.0.0.1:{port}{path}",
-                    headers=headers, content=body if binary else None,
+                    headers=headers, content=body if binary else None, timeout=timeout,
                     json=body.model_dump(exclude_none=True) if body and not binary else None)
             if result.status_code in (400, 409, 429):
                 raise GatewayError(result.status_code, "service_rejected",
@@ -201,7 +213,7 @@ def create_app(transport=None):
 
     @routes.post("/api/v1/media/releases/search", tags=["media"])
     async def search(body: m.Movie | m.Series) -> m.Releases:
-        return await upstream("/media/releases/search", m.Releases, body)
+        return await upstream("/media/releases/search", m.Releases, body, timeout=60)
 
     @routes.post("/api/v1/media/downloads", tags=["media"])
     async def add(body: m.Add) -> m.Accepted:
@@ -211,9 +223,9 @@ def create_app(transport=None):
     async def control(body: m.Control) -> m.Done:
         return await upstream("/media/control", m.Done, body)
 
-    @routes.get("/api/v1/media/transfers", tags=["media"])
+    @routes.get("/api/v1/media/transfers", tags=["media"], response_model_exclude_unset=True)
     async def transfers() -> m.Transfers:
-        return await upstream("/media/transfers", m.Transfers)
+        return await upstream("/media/transfers", m.Transfers, timeout=60)
 
     @routes.post("/api/v1/media/uploads/{folder}", tags=["media"], responses={415: {"model": m.Error}})
     async def upload(folder: Literal["movies", "series"],
@@ -289,5 +301,7 @@ def create_app(transport=None):
         return StreamingResponse(chunks(), status_code=r.status_code,
                                  headers={k: v for k, v in r.headers.items() if k in allowed})
 
+    if paired:
+        paired_media.register(routes, app, upstream, internal)
     app.include_router(routes)
     return app

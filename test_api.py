@@ -169,6 +169,43 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, code)
         self.assertFalse(self.calls)
 
+    async def test_paired_media_contract(self):
+        def handler(req):
+            self.calls.append(req)
+            self.assertEqual(req.headers["authorization"], "Bearer " + MEDIA)
+            if req.url.path == "/media/transfers":
+                return httpx.Response(200, json={"items":[dict(hash=HASH, name="Test", size=1, progress=1,
+                    dlspeed=0, upspeed=0, save_path="/data/series", state="stalledUP", ratio=2.5,
+                    uploaded=100, seeding_time=200, flow=dict(stage="ready", total=1, playable=[dict(id="abc")]),
+                    trackers=[dict(host="test", status=2, dns=False, secret=MEDIA)])]})
+            if req.url.path == "/media/import":
+                self.assertEqual(req.url.port, 8792)
+                return httpx.Response(200, json={"offset":524288})
+            if req.url.path == "/media/acquisition/status":
+                return httpx.Response(200, json={"ok":True,"acquisition":"available"})
+            return httpx.Response(200, json={"ok":True})
+        with patch.dict(os.environ, HC_API_TOKEN=API, HC_MEDIA_TOKEN=MEDIA, HC_ACCESS="paired-media"):
+            app = create_app(httpx.MockTransport(handler))
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),base_url="http://test/api/v1/") as c:
+            self.assertEqual((await c.get("media/transfers")).status_code,401)
+            self.assertEqual((await c.post("devices/tv", headers=AUTH)).status_code,403)
+            self.assertEqual((await c.post("media/transfers/control", headers=AUTH,
+                             json=dict(id=HASH,action="delete"))).status_code,422)
+            self.assertFalse(self.calls)
+            r=await c.get("media/transfers",headers=AUTH)
+            self.assertNotIn(MEDIA,r.text)
+            item=r.json()["items"][0]
+            self.assertEqual((item["ratio"],item["flow"]["playable"][0]["id"]),(2.5,"abc"))
+            r=await c.post("media/import",json=dict(owner="a"*32,op="chunk",id="test",
+                           offset=0,data="A"*699052),headers=AUTH)
+            self.assertEqual(r.json(),{"offset":524288})
+            r=await c.post("media/acquisition/status",headers=AUTH,json=dict(id="movie:1",owner="a"*32))
+            self.assertEqual(r.json()["acquisition"],"available")
+            for action in ("stop","start"):
+                r=await c.post("media/transfers/control",headers=AUTH,json=dict(id=HASH,action=action))
+                self.assertEqual(r.json(),{"ok":True})
+
     async def test_unavailable(self):
         self.failure = httpx.ConnectError("offline")
         r = await self.client.get("/health/ready", headers=AUTH)
