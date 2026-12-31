@@ -83,7 +83,7 @@ class Accounts:
                                        "OPTIONS":{"timeout":15,"transaction_mode":"IMMEDIATE"}}},
                 INSTALLED_APPS=["django.contrib.contenttypes","django.contrib.auth","django.contrib.sessions","hc_accounts"],
                 PASSWORD_HASHERS=["django.contrib.auth.hashers.PBKDF2PasswordHasher","hc_accounts.legacy.PreviousHasher"],
-                SESSION_COOKIE_AGE=43200, USE_TZ=True,
+                SESSION_COOKIE_AGE=43200, PASSWORD_RESET_TIMEOUT=900, USE_TZ=True,
                 DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
             )
             django.setup()
@@ -123,7 +123,7 @@ class Accounts:
         u = get_user(self.request(token))
         return self.public(u) if u.is_authenticated and u.is_active else None
 
-    def login(self, name, password):
+    def login(self, name, password, remember=False):
         from django.contrib.auth import authenticate, login
         from django.contrib.auth.models import User
         from django.db import transaction
@@ -146,6 +146,10 @@ class Accounts:
                 return failure
             Membership.objects.filter(user=user).update(failures=0,locked=0)
             login(req,user)
+            if remember is True:
+                # Django's database session requires a non-null expiry.
+                from datetime import datetime, timezone
+                req.session.set_expiry(datetime(9999, 1, 1, tzinfo=timezone.utc))
             req.session.save()
             return {"session":req.session.session_key,"user":self.public(user)}
 
@@ -197,12 +201,42 @@ class Accounts:
                 self.revoke(uid)
             return {"ok":True}
 
+    @staticmethod
+    def recovery_code(uid):
+        from django.contrib.auth.models import User
+        from django.contrib.auth.tokens import default_token_generator
+        account = User.objects.filter(pk=uid, is_active=True).first()
+        if not account:
+            return {"error": "A fiók nem aktív."}
+        return {"code": default_token_generator.make_token(account)}
+
+    def reset(self, body):
+        from django.contrib.auth.models import User
+        from django.contrib.auth.tokens import default_token_generator
+        from django.db import transaction
+        name, code, password = (body.get(k) for k in ("name", "code", "password"))
+        if not isinstance(password, str) or not 8 <= len(password) <= 256:
+            return {"error":"A jelszó 8–256 karakter legyen."}
+        with transaction.atomic():
+            account = User.objects.filter(username__iexact=str(name).strip(), is_active=True).first()
+            if not account or not default_token_generator.check_token(account, str(code).strip()):
+                return {"error":"Hibás felhasználónév vagy érvénytelen, lejárt kód."}
+            account.set_password(password)
+            account.save(update_fields=["password"])
+            member = account.membership
+            member.failures = member.locked = 0
+            member.save()
+            self.revoke(account.pk)
+        return {"ok":True}
+
     def manage(self, token, body):
         from django.contrib.auth import logout
         from django.contrib.auth.models import User
         op = body.get("op")
         if op == "login":
-            return self.login(body.get("name"), body.get("password"))
+            return self.login(body.get("name"), body.get("password"), body.get("remember"))
+        if op == "reset":
+            return self.reset(body)
         user = self.current(token)
         if op == "me":
             return {"user": user}
@@ -211,6 +245,8 @@ class Accounts:
             return {"ok":True}
         if not user or user["role"]!="admin":
             return {"error":"Adminjog szükséges."}
+        if op=="recovery":
+            return self.recovery_code(body.get("id"))
         if op=="list":
             return {"users":[{**self.public(u),"sessions":len(self.sessions(u.pk))}
                              for u in User.objects.select_related("membership").order_by("username")]}
@@ -225,6 +261,14 @@ class Accounts:
 if __name__ == "__main__":
     os.umask(0o077)
     accounts = Accounts()
+    import sys
+    if sys.argv[1:]==["recovery"]:
+        from django.contrib.auth.models import User
+        if not sys.stdin.isatty():
+            raise SystemExit("Interaktív terminál szükséges.")
+        u=User.objects.get(username__iexact=input("Home Control admin: ").strip(),is_active=True,is_superuser=True)
+        print(accounts.recovery_code(u.pk)["code"])
+        raise SystemExit()
     accounts.migrate()
     from django.contrib.auth.models import User
     from django.db import transaction

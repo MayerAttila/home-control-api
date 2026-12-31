@@ -46,6 +46,26 @@ class IdentityTests(unittest.TestCase):
         self.assertIn("session",self.accounts.login("owner","sample88"))
         self.assertTrue(User.objects.get(username="owner").password.startswith("pbkdf2_sha256$"))
 
+    def test_remember_and_reset(self):
+        a=self.accounts
+        self.assertEqual(a.request(self.token).session.get_expiry_age(),43200)
+        session=a.manage("",dict(op="login",name="viewer",password="sample88",remember=True))["session"]
+        self.assertEqual(a.request(session).session.get_expiry_date().year,9999)
+        self.assertEqual(a.current(session)["name"],"viewer")
+        uid=a.current(session)["id"]
+        self.assertIn("error",a.manage(session,dict(op="recovery",id=uid)))
+        code=a.manage(self.token,dict(op="recovery",id=uid))["code"]
+        body=dict(op="reset",name="viewer",password="new-password",code=code)
+        self.assertIn("error",a.manage("",dict(body,name="owner")))
+        with patch("django.contrib.auth.tokens.default_token_generator._now") as now:
+            from datetime import datetime,timedelta
+            now.return_value=datetime.now()+timedelta(minutes=16)
+            self.assertIn("error",a.manage("",body))
+        self.assertTrue(a.manage("",body)["ok"])
+        self.assertIsNone(a.current(session))
+        self.assertIn("error",a.manage("",body))
+        self.assertIn("session",a.login("viewer","new-password"))
+
     def test_isolation(self):
         a = self.accounts
         self.assertIn("error", a.login("owner", "bad"))
