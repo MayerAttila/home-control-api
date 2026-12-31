@@ -23,7 +23,12 @@ def register(routes, app, upstream, internal):
         return await upstream("/media/acquisition/"+action, m.AcquisitionResult, body, timeout=60)
 
     @routes.post("/api/v1/media/import", tags=["media"])
-    async def library_upload(body: m.LibraryPart):
+    async def library_upload(body: m.LibraryPart, request: Request):
+        if hasattr(request.state, "account"):
+            import os
+            if body.owner != request.state.account["profile"]:
+                return JSONResponse({"error":"Hibás profil."}, 403)
+            body.owner = os.environ["HC_IMPORT_OWNER"]
         try:
             timeout = 1800 if body.op == "finish" else 60
             response = await app.state.client.post("http://127.0.0.1:8792/media/import",

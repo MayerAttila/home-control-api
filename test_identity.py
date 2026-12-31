@@ -1,0 +1,85 @@
+import tempfile
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+import httpx
+from fastapi.testclient import TestClient
+from identity import Accounts, allowed
+from main import create_app
+from test_household import ENV
+
+
+class IdentityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        with patch.dict("os.environ",HC_DJANGO_SECRET="test-only"):
+            cls.accounts=Accounts(Path(cls.tmp.name)/"test.db")
+        cls.accounts.migrate()
+
+    @classmethod
+    def tearDownClass(cls):
+        from django.db import connections
+        connections.close_all()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        from django.contrib.auth.models import User
+        from django.contrib.sessions.models import Session
+        User.objects.all().delete()
+        Session.objects.all().delete()
+        self.base = dict(name="owner", password="sample88", enabled=True, role="admin", profile="d"*32)
+        self.assertTrue(self.accounts.save(self.base)["ok"])
+        self.token = self.accounts.login("owner", "sample88")["session"]
+        self.admin = self.accounts.current(self.token)
+        self.member = dict(self.base, role="user", name="viewer", profile="e"*32,
+                           rights={"library": "read", "tv": "read", "downloads": "write"})
+        self.assertTrue(self.accounts.save(self.member, self.admin["id"])["ok"])
+
+    def test_upgrade(self):
+        from django.contrib.auth.models import User
+        from hashlib import scrypt
+        import secrets
+        salt=secrets.token_bytes(16)
+        verifier=scrypt(b"sample88",salt=salt,n=32768,r=8,p=3,maxmem=67108864)
+        User.objects.filter(username="owner").update(password=f"previous${salt.hex()}${verifier.hex()}")
+        self.assertIn("session",self.accounts.login("owner","sample88"))
+        self.assertTrue(User.objects.get(username="owner").password.startswith("pbkdf2_sha256$"))
+
+    def test_isolation(self):
+        a = self.accounts
+        self.assertIn("error", a.login("owner", "bad"))
+        self.assertIn("error", a.save(dict(self.base, name="duplicate"), self.admin["id"]))
+        self.assertIn("error", a.save(dict(self.admin, enabled=False), self.admin["id"]))
+        token = a.login("viewer", "sample88")["session"]
+        self.assertIn("error", a.manage(token, {"op":"list"}))
+        self.assertIn("error", a.manage(token, dict(self.base, op="save")))
+        viewer = a.current(token)
+        self.assertTrue(a.manage(self.token, dict(viewer, enabled=False, op="save"))["ok"])
+        self.assertFalse(a.current(token))
+        self.assertIn("error", a.login("viewer", "sample88"))
+        a.manage(self.token, {"op":"logout"})
+        self.assertFalse(a.current(self.token))
+
+    def test_routes(self):
+        def handle(req):
+            self.assertNotEqual(req.headers.get("x-hc-client"), "c"*64)
+            return httpx.Response(200, json={"items":[]})
+        with patch.dict("os.environ", dict(ENV, HC_ACCOUNTS="1",HC_DEVICES_TOKEN="g"*64)), patch("identity.Accounts", return_value=self.accounts):
+            with TestClient(create_app(httpx.MockTransport(handle))) as c:
+                c.headers.update({"Authorization":"Bearer "+"a"*64,"X-HC-Client":"c"*64})
+                root = "/api/v1/"
+                self.assertEqual(c.get(root+"media/downloads").status_code,403)
+                login = c.post(root+"identity",json={"op":"login","name":"viewer","password":"sample88"}).json()
+                c.headers["X-HC-Session"] = login["session"]
+                for route, action, code in [
+                    ("media/jellyfin","browse",200), ("media/jellyfin","playItem",200),
+                    ("media/jellyfin","progress",200), ("media/jellyfin","favorite",403),
+                    ("media/jellyfin","selectProfile",403), ("devices/tv","status",200),
+                    ("devices/tv","sound",403), ("devices/tv","off",403), ("media/catalog","feed",403), ("household","save",403)]:
+                    self.assertEqual(c.post(root+route,json={"action":action}).status_code, code)
+                self.assertIn("error", c.post(root+"identity",json={"op":"profiles"}).json())
+                self.assertTrue(allowed(self.member,root+"media/control","POST",{}))
+                self.assertFalse(allowed(self.member,root+"media/import","POST",{}))
+                c.post(root+"identity",json={"op":"logout"})
+                self.assertEqual(c.get(root+"media/downloads").status_code,403)

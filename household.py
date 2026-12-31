@@ -62,13 +62,14 @@ class Household:
         except (ValueError, httpx.HTTPError):
             return False
 
-    def settings(self, body):
+    def settings(self, body, account=None):
+        owner = self.owner if not account or account["profile"] == self.owner else "hc-"+account["id"]
         db = sqlite3.connect(self.file)
         try:
             with db:
                 db.execute("CREATE TABLE IF NOT EXISTS settings(owner TEXT PRIMARY KEY, rev INTEGER, data TEXT)")
                 db.execute("BEGIN IMMEDIATE")
-                row = db.execute("SELECT rev,data FROM settings WHERE owner=?", (self.owner,)).fetchone()
+                row = db.execute("SELECT rev,data FROM settings WHERE owner=?", (owner,)).fetchone()
                 rev, data = row or (0, "{}")
                 if body:
                     if set(body) != {"revision", "values"} or not valid(body["values"]):
@@ -77,7 +78,18 @@ class Household:
                         return {"error": "A beállítások megváltoztak. Frissítsd az ablakot."}
                     data = json.dumps(body["values"], ensure_ascii=False)
                     rev += 1
-                    db.execute("INSERT OR REPLACE INTO settings VALUES (?,?,?)", (self.owner, rev, data))
-                return {"revision": rev, "values": json.loads(data), "role": "admin"}
+                    db.execute("INSERT OR REPLACE INTO settings VALUES (?,?,?)", (owner, rev, data))
+                values = json.loads(data)
+                if account and account["role"] == "user":
+                    rights = account["rights"]
+                    if rights.get("settings") not in ("read","write"):
+                        values = {}
+                    if rights.get("tv") in ("read","write"):
+                        shared = db.execute("SELECT data FROM settings WHERE owner=?", (self.owner,)).fetchone()
+                        if shared:
+                            for key,value in json.loads(shared[0]).items():
+                                if key in ("lgDevices","lgSelected","homeDevices"):
+                                    values.setdefault(key,value)
+                return {"revision": rev, "values": values, "role": account["role"] if account else "admin"}
         finally:
             db.close()

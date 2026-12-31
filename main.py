@@ -61,6 +61,10 @@ def create_app(transport=None):
         if os.getenv("HC_HOUSEHOLD_CLIENT") is not None:
             import household
             home = household.Household()
+    accounts = None
+    if home and os.getenv("HC_ACCOUNTS") == "1":
+        import identity
+        accounts = identity.Accounts()
     token = os.environ.get("HC_API_TOKEN", "")
     devices = os.environ.get("HC_DEVICES_TOKEN", "")
     internal = os.environ.get("HC_MEDIA_TOKEN", "")
@@ -104,9 +108,10 @@ def create_app(transport=None):
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
         elif paired and request.url.path != "/health/live" and (
                 not bearer or not (paired_media.allowed(request.method, request.url.path) or
-                               home and household.extra(request.method, request.url.path))):
+                               home and household.extra(request.method, request.url.path) or
+                               accounts and request.method == "POST" and request.url.path == identity.PATH)):
             result = problem(GatewayError(403, "restricted", "Ez a művelet nem érhető el."))
-        elif (home and request.url.path not in {"/health/live", household.JELLY}
+        elif (home and not accounts and request.url.path not in {"/health/live", household.JELLY}
               and not await home.permitted(app.state.client, internal)):
             result = problem(GatewayError(403, "restricted", "A párosított adminprofil szükséges."))
         elif read_only and (request.method != "GET" or request.url.path not in {
@@ -122,9 +127,26 @@ def create_app(transport=None):
             result = problem(GatewayError(415, "media_type", "Bináris torrentfájl szükséges."))
         else:
             try:
+                client_id = home.client if home else None
+                if accounts and request.url.path != "/health/live":
+                    credential = request.headers.get("x-hc-session", "")
+                    from starlette.concurrency import run_in_threadpool
+                    user = await run_in_threadpool(accounts.execute, accounts.current, credential)
+                    request.state.account = user
+                    if request.url.path != identity.PATH:
+                        body = {}
+                        if request.url.path in (household.JELLY, household.ROOT+"devices/tv", household.SETTINGS):
+                            try:
+                                body = await request.json()
+                            except ValueError:
+                                body = None
+                        if not isinstance(body, dict) or not identity.allowed(user, request.url.path, request.method, body):
+                            return problem(GatewayError(403, "restricted", "Nincs jogosultságod ehhez a művelethez."))
+                        if user["profile"] != home.owner:
+                            client_id = identity.digest(home.client + user["id"] + str(user["profile"]))
                 if home:
                     request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() != b"x-hc-client"]
-                    request.scope["headers"].append((b"x-hc-client", home.client.encode()))
+                    request.scope["headers"].append((b"x-hc-client", client_id.encode()))
                 result = await call_next(request)
             except Exception:
                 result = problem(GatewayError(500, "internal_error", "Belső API-hiba."))
@@ -273,8 +295,18 @@ def create_app(transport=None):
             raise GatewayError(503, "unavailable", "A Devices szolgáltatás nem elérhető.") from None
 
     @routes.post("/api/v1/media/jellyfin", tags=["media"])
-    async def jellyfin(body: m.Jellyfin, client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")) -> dict:
-        if home and body.action not in {"profile", "login", "check", "cancelLogin", "logout", "serverStatus"}:
+    async def jellyfin(body: m.Jellyfin, request: Request, client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")) -> dict:
+        if accounts:
+            profile = request.state.account["profile"]
+            if not profile or body.action in {"selectProfile", "libraryUpload"}:
+                raise GatewayError(403, "restricted", "Nincs társított profil vagy tiltott művelet.")
+            if body.action in {"storage","refresh"}:
+                client_id = home.client
+            if body.action == "importAccess" and profile != home.owner:
+                return {"allowed":True, "owner":profile}
+            if body.action in {"login", "check"}:
+                body.input = {"expected": profile}
+        if home and not accounts and body.action not in {"profile", "login", "check", "cancelLogin", "logout", "serverStatus"}:
             if body.action in {"selectProfile", "libraryUpload"} or not await home.permitted(app.state.client, internal):
                 raise GatewayError(403, "restricted", "A párosított adminprofil szükséges.")
         try:
@@ -318,10 +350,42 @@ def create_app(transport=None):
                                  headers={k: v for k, v in r.headers.items() if k in allowed})
 
     if paired:
+        if accounts:
+            @routes.post(identity.PATH, tags=["identity"])
+            async def account(request: Request, body: dict):
+                from starlette.concurrency import run_in_threadpool
+                credential = request.headers.get("x-hc-session", "")
+                op = body.get("op")
+                if op == "webSession":
+                    user = request.state.account
+                    if not user or not user["profile"] or not identity.allowed(user, household.JELLY, "POST", {"action":"browse"}):
+                        return {"error": "A médiatárhoz kapcsolt profil szükséges."}
+                    client = home.client if user["profile"] == home.owner else identity.digest(home.client + user["id"] + user["profile"])
+                    response = await app.state.client.post("http://127.0.0.1:8790/media/jellyfin",
+                        headers=jelly_headers(client), json={"action": "webSession", "input": {}}, timeout=20)
+                    data = response.json()
+                    return data if data.get("profile") == user["profile"] else {"error": "Kapcsold össze a Jellyfin-profilt."}
+                if op in ("profiles", "createProfile", "save"):
+                    user = request.state.account
+                    if not user or user["role"] != "admin":
+                        return {"error": "Adminjog szükséges."}
+                    if op != "save" or body.get("profile"):
+                        response = await app.state.client.post("http://127.0.0.1:8790/media/jellyfin",
+                            headers=jelly_headers(home.client), json={"action": "createProfile" if op == "createProfile" else "profiles",
+                            "input": {"name": body.get("name"), "password": body.get("password"),
+                                      "visible": body.get("visible") is True} if op == "createProfile" else {}}, timeout=15)
+                        data = response.json()
+                        if op != "save":
+                            return data
+                        if not any(p["id"] == body["profile"] and (body["role"] == "admin" or not p["admin"])
+                                   for p in data.get("profiles", [])):
+                            return {"error": "Ismeretlen vagy adminisztrátori Jellyfin-profil."}
+                return await run_in_threadpool(accounts.execute, accounts.manage, credential, body)
+
         if home:
             @routes.post(household.SETTINGS, tags=["household"])
-            def settings(body: dict):
-                return home.settings(body)
+            def settings(request: Request, body: dict):
+                return home.settings(body, request.state.account if accounts else None)
 
         paired_media.register(routes, app, upstream, internal)
     app.include_router(routes)
