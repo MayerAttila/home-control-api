@@ -55,8 +55,12 @@ def create_app(transport=None):
         raise RuntimeError("Unknown HC_ACCESS mode")
     read_only = access == "monitor-targets"
     paired = access == "paired-media"
+    home = None
     if paired:
         import paired_media
+        if os.getenv("HC_HOUSEHOLD_CLIENT") is not None:
+            import household
+            home = household.Household()
     token = os.environ.get("HC_API_TOKEN", "")
     devices = os.environ.get("HC_DEVICES_TOKEN", "")
     internal = os.environ.get("HC_MEDIA_TOKEN", "")
@@ -84,6 +88,8 @@ def create_app(transport=None):
         upload = request.url.path in ("/api/v1/media/uploads/movies", "/api/v1/media/uploads/series")
         limit = 10485760 if upload else (1048576 if request.url.path == "/api/v1/media/jellyfin" else 4096)
         web = paired and request.url.path.startswith("/api/v1/media/seerr/")
+        if home and request.url.path == household.SETTINGS:
+            limit = 131072
         if web or request.url.path == "/api/v1/media/import":
             limit = 2097152
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
@@ -97,8 +103,12 @@ def create_app(transport=None):
         if not public and not browser and not bearer:
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
         elif paired and request.url.path != "/health/live" and (
-                not bearer or not paired_media.allowed(request.method, request.url.path)):
+                not bearer or not (paired_media.allowed(request.method, request.url.path) or
+                               home and household.extra(request.method, request.url.path))):
             result = problem(GatewayError(403, "restricted", "Ez a művelet nem érhető el."))
+        elif (home and request.url.path not in {"/health/live", household.JELLY}
+              and not await home.permitted(app.state.client, internal)):
+            result = problem(GatewayError(403, "restricted", "A párosított adminprofil szükséges."))
         elif read_only and (request.method != "GET" or request.url.path not in {
                 "/health/live", "/health/ready", "/api/v1/monitor/status", "/api/v1/media/targets"}):
             result = problem(GatewayError(403, "read_only", "Ebben az üzemmódban a kérés nem engedélyezett."))
@@ -112,6 +122,9 @@ def create_app(transport=None):
             result = problem(GatewayError(415, "media_type", "Bináris torrentfájl szükséges."))
         else:
             try:
+                if home:
+                    request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() != b"x-hc-client"]
+                    request.scope["headers"].append((b"x-hc-client", home.client.encode()))
                 result = await call_next(request)
             except Exception:
                 result = problem(GatewayError(500, "internal_error", "Belső API-hiba."))
@@ -261,6 +274,9 @@ def create_app(transport=None):
 
     @routes.post("/api/v1/media/jellyfin", tags=["media"])
     async def jellyfin(body: m.Jellyfin, client_id: str = Header(alias="X-HC-Client", pattern=r"^[a-f0-9]{64}$")) -> dict:
+        if home and body.action not in {"profile", "login", "check", "cancelLogin", "logout", "serverStatus"}:
+            if body.action in {"selectProfile", "libraryUpload"} or not await home.permitted(app.state.client, internal):
+                raise GatewayError(403, "restricted", "A párosított adminprofil szükséges.")
         try:
             r = await app.state.client.post("http://127.0.0.1:8790/media/jellyfin",
                                             json=body.model_dump(), headers=jelly_headers(client_id), timeout=65)
@@ -302,6 +318,11 @@ def create_app(transport=None):
                                  headers={k: v for k, v in r.headers.items() if k in allowed})
 
     if paired:
+        if home:
+            @routes.post(household.SETTINGS, tags=["household"])
+            def settings(body: dict):
+                return home.settings(body)
+
         paired_media.register(routes, app, upstream, internal)
     app.include_router(routes)
     return app

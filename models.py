@@ -244,7 +244,7 @@ class Jellyfin(Input):
     action: Literal["libraryUpload", "personal", "profile", "login", "check", "cancelLogin", "logout", "selectProfile",
                     "overview", "browse", "nowPlaying", "seriesInventory", "discoverIds",
                     "poster", "favorite", "episodes", "subtitle", "playItem", "progress",
-                    "cast", "serverStatus", "webosOnline", "refresh"]
+                    "cast", "storage", "importAccess", "serverStatus", "webosOnline", "refresh"]
     input: dict = Field(default_factory=dict)
 
 
