@@ -62,6 +62,7 @@ class Targets(Output):
 
 
 class Release(Output):
+    categoryLanguage: Literal['hun', 'eng'] | None = None
     id: str
     name: str
     kind: str

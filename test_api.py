@@ -75,6 +75,17 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         }
         return httpx.Response(200, json=result[request.method, request.url.path])
 
+    async def test_category_language_round_trip(self):
+        rows = [dict(id=str(i), name="Example.2020.1080p", kind="film", **extra)
+                for i, extra in enumerate([{"categoryLanguage":"hun"}, {"categoryLanguage":"eng"},
+                                           {}, {"categoryLanguage":None}])]
+        self.failure = httpx.Response(200, json={"releases":rows})
+        r = await self.client.post("/api/v1/media/releases/search", headers=AUTH,
+                                   json=dict(id="movie:1", title="Example", year="2020"))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([x.get("categoryLanguage") for x in r.json()["releases"]],
+                         ["hun", "eng", None, None])
+
     async def test_config(self):
         with patch.dict(os.environ, HC_API_TOKEN=MEDIA, HC_MEDIA_TOKEN=MEDIA):
             with self.assertRaises(RuntimeError):
