@@ -91,6 +91,18 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 create_app()
 
+    async def test_monitor_targets_only(self):
+        with patch.dict(os.environ, HC_API_TOKEN=API, HC_MEDIA_TOKEN=MEDIA, HC_ACCESS="monitor-targets"):
+            app = create_app(httpx.MockTransport(self.handle))
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            for path in ("/health/ready", "/api/v1/monitor/status", "/api/v1/media/targets"):
+                self.assertEqual((await client.get(path)).status_code, 401)
+                self.assertEqual((await client.get(path, headers=AUTH)).status_code, 200)
+            for method in ("GET", "POST"):
+                r = await client.request(method, "/api/v1/media/downloads", headers=AUTH)
+                self.assertEqual(r.status_code, 403)
+
     async def test_health(self):
         self.assertEqual((await self.client.get("/health/live")).json(), {"ok": True})
         self.assertFalse(self.calls)

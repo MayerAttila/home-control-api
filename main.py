@@ -50,6 +50,7 @@ def problem(exc):
 
 
 def create_app(transport=None):
+    read_only = os.getenv("HC_ACCESS") == "monitor-targets"
     token = os.environ.get("HC_API_TOKEN", "")
     devices = os.environ.get("HC_DEVICES_TOKEN", "")
     internal = os.environ.get("HC_MEDIA_TOKEN", "")
@@ -86,6 +87,9 @@ def create_app(transport=None):
         bearer = not request.url.path.startswith(ENDPOINT) and hmac.compare_digest(auth, ("Bearer " + token).encode())
         if not public and not browser and not bearer:
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
+        elif read_only and (request.method != "GET" or request.url.path not in {
+                "/health/live", "/health/ready", "/api/v1/monitor/status", "/api/v1/media/targets"}):
+            result = problem(GatewayError(403, "read_only", "Ebben az üzemmódban a kérés nem engedélyezett."))
         elif request.method == "POST" and (
             "transfer-encoding" in request.headers or
             not re.fullmatch(r"[0-9]{1,8}", request.headers.get("content-length", "")) or
