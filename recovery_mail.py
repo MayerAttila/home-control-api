@@ -1,5 +1,6 @@
 """Render the prebuilt React Email template and send via Resend from the Jetson."""
 from html import escape
+from urllib.parse import urlencode
 import json
 import logging
 import os
@@ -13,8 +14,10 @@ log = logging.getLogger("home_control.mail")
 
 def send(account, code):
     template = json.loads(Path(__file__).with_name("recovery.json").read_text(encoding="utf-8"))
-    html = template["html"].replace("HC_CODE_PLACEHOLDER", escape(code)).replace("HC_USER_PLACEHOLDER", escape(account.username))
-    text = template["text"].replace("HC_CODE_PLACEHOLDER", code).replace("HC_USER_PLACEHOLDER", account.username)
+    link = "http://127.0.0.1:15371/reset#" + urlencode({"name":account.username, "code":code})
+    placeholder = "https://example.invalid/HC_RESET_LINK"
+    html = template["html"].replace(placeholder, escape(link)).replace("HC_USER_PLACEHOLDER", escape(account.username))
+    text = template["text"].replace(placeholder, link).replace("HC_USER_PLACEHOLDER", account.username)
     response = httpx.post("https://api.resend.com/emails", timeout=10, trust_env=False,
         headers={"Authorization": "Bearer " + os.environ["RESEND_API_KEY"],
                  "Idempotency-Key": secrets.token_hex(24)},

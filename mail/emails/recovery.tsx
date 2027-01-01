@@ -8,21 +8,22 @@ import {
   Section,
   Text,
   Heading,
+  Button,
   Hr,
 } from "react-email";
 
 export default function Recovery({
-  code = "minta1-0123456789abcdef0123456789abcdef",
+  url = "https://example.invalid/reset",
   name = "Attila",
 }: {
-  code?: string;
+  url?: string;
   name?: string;
 }) {
   return (
     <Html lang="hu">
       <Head />
       <Preview>
-        Jelszócsere a Home Controlban. A kód 15 percig érvényes.
+        Jelszócsere a Home Controlban. A hivatkozás 15 percig érvényes.
       </Preview>
       <Body
         style={{
@@ -71,52 +72,36 @@ export default function Recovery({
             <Text
               style={{ color: "#cbd5e1", fontSize: 16, lineHeight: "25px" }}
             >
-              A Home Control belépési képernyőjén válaszd az „Elfelejtettem a
-              jelszavam” lehetőséget, majd másold be az alábbi kódot.
+              Új jelszót kértél a Home Control-fiókodhoz. A párosított laptopon
+              hagyd futni a Home Controlt, majd kattints az alábbi gombra. A
+              böngészőben rögtön megadhatod az új jelszavadat.
             </Text>
-            <Section
-              style={{
-                backgroundColor: "#0b1725",
-                border: "1px solid #285453",
-                borderRadius: 14,
-                margin: "22px 0",
-                padding: "18px",
-              }}
-            >
-              <Text
+            <Section style={{ textAlign: "center", margin: "24px 0" }}>
+              <Button
+                href={url}
                 style={{
-                  margin: 0,
-                  color: "#5eead4",
-                  fontSize: 12,
-                  letterSpacing: "1.3px",
+                  backgroundColor: "#5eead4",
+                  color: "#071a20",
                   fontWeight: 700,
-                }}
-              >
-                HELYREÁLLÍTÓ KÓD
-              </Text>
-              <Text
-                style={{
-                  fontFamily: "Consolas,monospace",
                   fontSize: 16,
-                  lineHeight: "24px",
-                  margin: "10px 0",
-                  color: "#ffffff",
-                  wordBreak: "break-all",
-                  userSelect: "all",
+                  borderRadius: 12,
+                  padding: "15px 26px",
                 }}
               >
-                {code}
-              </Text>
-              <Text style={{ margin: 0, fontSize: 13, color: "#a6b9cf" }}>
-                Egyszer használható, 15 percig érvényes.
+                Új jelszó megadása
+              </Button>
+              <Text
+                style={{ fontSize: 14, color: "#a6b9cf", margin: "14px 0 0" }}
+              >
+                A hivatkozás egyszer használható, 15 percig érvényes.
               </Text>
             </Section>
             <Text
               style={{ color: "#cbd5e1", fontSize: 14, lineHeight: "22px" }}
             >
-              Ne oszd meg a kódot senkivel. Ha nem te kérted a jelszócserét,
-              hagyd figyelmen kívül ezt a levelet. A jelszavad változatlan
-              marad.
+              Ne oszd meg a hivatkozást senkivel. Ha nem te kérted a
+              jelszócserét, hagyd figyelmen kívül ezt a levelet. A jelszavad
+              változatlan marad.
             </Text>
             <Hr style={{ borderColor: "#304056", margin: "22px 0 12px" }} />
             <Text style={{ fontSize: 12, color: "#99acc3" }}>

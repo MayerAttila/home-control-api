@@ -3,12 +3,15 @@ import { render, toPlainText } from "react-email";
 import { writeFile } from "node:fs/promises";
 import Recovery from "./emails/recovery";
 const html = await render(
-  <Recovery name="HC_USER_PLACEHOLDER" code="HC_CODE_PLACEHOLDER" />,
+  <Recovery
+    name="HC_USER_PLACEHOLDER"
+    url="https://example.invalid/HC_RESET_LINK"
+  />,
 );
 const text = toPlainText(html);
 for (const value of [html, text]) {
   if (
-    !value.includes("HC_CODE_PLACEHOLDER") ||
+    !value.includes("https://example.invalid/HC_RESET_LINK") ||
     !value.includes("HC_USER_PLACEHOLDER")
   )
     throw Error("Hiányzó mező");

@@ -98,8 +98,13 @@ class IdentityTests(unittest.TestCase):
                 post.assert_called_once()
                 message=post.call_args.kwargs["json"]
                 self.assertEqual(message["to"],["saved@example.org"])
-                code=message["text"].split("HELYREÁLLÍTÓ KÓD")[1].strip().splitlines()[0]
-                self.assertIn(code,message["html"])
+                from urllib.parse import urlsplit, parse_qs
+                from html import escape
+                link=next(word for word in message["text"].split() if word.startswith("http://127.0.0.1:15371/reset#"))
+                self.assertIn(escape(link),message["html"])
+                fields=parse_qs(urlsplit(link).fragment)
+                self.assertEqual(fields["name"],["viewer"])
+                code=fields["code"][0]
                 self.assertTrue(self.accounts.reset(dict(name="viewer",password="test-reset",code=code))["ok"])
 
     def test_routes(self):
