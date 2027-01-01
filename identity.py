@@ -105,7 +105,7 @@ class Accounts:
 
     @staticmethod
     def public(u):
-        return dict(id=str(u.pk), name=u.username, enabled=u.is_active,
+        return dict(id=str(u.pk), name=u.username, email=u.email, enabled=u.is_active,
                     role="admin" if u.is_superuser else "user",
                     profile=u.membership.profile, rights=u.membership.rights,
                     seen=int(u.last_login.timestamp()) if u.last_login else None)
@@ -190,6 +190,18 @@ class Accounts:
             if (User.objects.filter(username__iexact=name).exclude(pk=uid).exists() or
                     profile and Membership.objects.filter(profile=profile).exclude(user_id=uid).exists()):
                 return {"error":"A név vagy a Jellyfin-profil már foglalt."}
+            if "email" in data:
+                from django.core.validators import validate_email
+                from django.core.exceptions import ValidationError
+                email = str(data["email"]).strip()
+                if email:
+                    try:
+                        validate_email(email)
+                    except ValidationError:
+                        return {"error": "Hibás e-mail-cím."}
+                    if len(email)>254 or User.objects.filter(email__iexact=email).exclude(pk=uid).exists():
+                        return {"error": "A cím túl hosszú vagy már foglalt."}
+                user.email=email
             user.username=name
             user.is_active=data["enabled"]
             user.is_superuser=role=="admin"

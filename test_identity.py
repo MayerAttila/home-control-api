@@ -81,6 +81,27 @@ class IdentityTests(unittest.TestCase):
         a.manage(self.token, {"op":"logout"})
         self.assertFalse(a.current(self.token))
 
+    def test_mail_recovery(self):
+        from django.contrib.auth.models import User
+        from django.core.cache import cache
+        cache.clear()
+        User.objects.filter(username="viewer").update(email="saved@example.org")
+        env=dict(ENV,HC_ACCOUNTS="1",RESEND_API_KEY="test",HC_EMAIL_FROM="home@example.org")
+        with patch.dict("os.environ",env), patch("identity.Accounts",return_value=self.accounts), patch("recovery_mail.httpx.post") as post:
+            post.return_value=httpx.Response(200,json={"id":"example"})
+            with TestClient(create_app()) as c:
+                c.headers.update({"Authorization":"Bearer "+"a"*64})
+                def send(name):
+                    return c.post("/api/v1/identity",json={"op":"emailRecovery","name":name,"email":"other@example.org"}).json()
+                self.assertEqual(send("missing"),send("viewer"))
+                self.assertEqual(send("viewer"),{"ok":True})
+                post.assert_called_once()
+                message=post.call_args.kwargs["json"]
+                self.assertEqual(message["to"],["saved@example.org"])
+                code=message["text"].split("HELYREÁLLÍTÓ KÓD")[1].strip().splitlines()[0]
+                self.assertIn(code,message["html"])
+                self.assertTrue(self.accounts.reset(dict(name="viewer",password="test-reset",code=code))["ok"])
+
     def test_routes(self):
         def handle(req):
             self.assertNotEqual(req.headers.get("x-hc-client"), "c"*64)

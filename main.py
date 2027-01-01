@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 
 import httpx
-from fastapi import APIRouter, Body, Depends, Header, FastAPI, Request, Response
+from fastapi import BackgroundTasks, APIRouter, Body, Depends, Header, FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import HTTPBearer
@@ -352,10 +352,13 @@ def create_app(transport=None):
     if paired:
         if accounts:
             @routes.post(identity.PATH, tags=["identity"])
-            async def account(request: Request, body: dict):
+            async def account(request: Request, body: dict, background: BackgroundTasks):
                 from starlette.concurrency import run_in_threadpool
                 credential = request.headers.get("x-hc-session", "")
                 op = body.get("op")
+                if op == "emailRecovery":
+                    import recovery_mail
+                    return recovery_mail.enqueue(body, background, accounts)
                 if op == "webSession":
                     user = request.state.account
                     if not user or not user["profile"] or not identity.allowed(user, household.JELLY, "POST", {"action":"browse"}):

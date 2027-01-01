@@ -1,0 +1,18 @@
+{
+  "name": "home-control-email",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --require ./loopback.cjs ./node_modules/react-email/dist/cli/index.mjs dev --dir emails --port 3030",
+    "build": "tsx build.tsx"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-email": "6.11.24",
+    "tsx": "4.23.18"
+  },
+  "devDependencies": {
+    "@react-email/ui": "6.11.24"
+  }
+}
