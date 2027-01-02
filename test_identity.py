@@ -36,6 +36,29 @@ class IdentityTests(unittest.TestCase):
                            rights={"library": "read", "tv": "read", "downloads": "write"})
         self.assertTrue(self.accounts.save(self.member, self.admin["id"])["ok"])
 
+    def test_pwa_peer(self):
+        from pwa import Gateway
+        directory = Path(self.tmp.name)
+        (directory/"index.html").write_text("PWA")
+        env = dict(ENV, HC_ACCOUNTS="1", HC_PWA_TAILSCALE_IP="")
+        with patch.dict("os.environ",env), patch("identity.Accounts",return_value=self.accounts):
+            host = "home.example.test"
+            def check(peer, status):
+                app = Gateway(create_app(),host,directory)
+                with TestClient(app,base_url="https://"+host,client=(peer,1234)) as c:
+                    self.assertEqual(c.get("/",headers={"X-Forwarded-For":"192.168.100.10"}).status_code,status)
+                    if status == 200:
+                        self.assertEqual(c.get("/api/v1/monitor/status",headers={"X-Home-Control":"web"}).status_code,401)
+            check("100.64.1.2",403)
+            with patch.dict("os.environ",HC_PWA_TAILSCALE_IP="100.64.1.2"):
+                check("100.64.1.2",200)
+                check("100.64.1.3",403)
+                check("192.168.100.10",200)
+                check("2001:db8::1",403)
+            for value in ("100.64.0.0/10","203.0.113.1"):
+                with patch.dict("os.environ",HC_PWA_TAILSCALE_IP=value), self.assertRaises((ValueError,RuntimeError)):
+                    Gateway(create_app(),host,directory)
+
     def test_mobile(self):
         from pwa import Gateway
         directory = Path(self.tmp.name)
