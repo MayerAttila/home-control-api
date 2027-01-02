@@ -76,10 +76,20 @@ def create_app(transport=None):
         async with httpx.AsyncClient(transport=transport, trust_env=False,
                                      event_hooks={"request": [identify]}, follow_redirects=False, timeout=20) as client:
             app.state.client = client
-            yield
+            task = asyncio.create_task(app.state.push.run()) if hasattr(app.state, "push") else None
+            try:
+                yield
+            finally:
+                if task:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
 
     app = FastAPI(title="Home Control", version="1.4.0", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url="/api/v1/openapi.json")
+
+    if accounts and os.getenv("HC_PUSH_ENABLED") == "1":
+        from mobile_push import Push
+        app.state.push = Push(accounts)
 
     sessions = Sessions()
     sessions.register(app)
@@ -110,7 +120,7 @@ def create_app(transport=None):
         if not public and not browser and not bearer and not mobile:
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
         elif paired and request.url.path != "/health/live" and (
-                not (bearer or mobile) or not ((mobile and request.url.path == "/api/v1/weather" and request.method == "POST") or
+                not (bearer or mobile) or not ((mobile and request.url.path in ("/api/v1/weather", "/api/v1/push") and request.method == "POST") or
                                paired_media.allowed(request.method, request.url.path) or
                                home and household.extra(request.method, request.url.path) or
                                accounts and request.method == "POST" and request.url.path == identity.PATH)):
@@ -139,6 +149,16 @@ def create_app(transport=None):
                     request.state.account = user
                     if mobile and not user and request.url.path != identity.PATH:
                         return problem(GatewayError(401, "unauthorized", "Jelentkezz be újra."))
+                    if mobile and request.url.path == "/api/v1/push" and hasattr(app.state, "push"):
+                        from starlette.responses import JSONResponse
+                        try:
+                            data = await request.json()
+                            if not isinstance(data, dict):
+                                raise ValueError()
+                            value = await run_in_threadpool(app.state.push.handle, user, credential, data)
+                            return JSONResponse(value, headers={"Cache-Control": "no-store"})
+                        except ValueError:
+                            return problem(GatewayError(400, "push", "Érvénytelen feliratkozás."))
                     if request.url.path != identity.PATH:
                         body = {}
                         if request.url.path in (household.JELLY, household.ROOT+"devices/tv", household.SETTINGS):
