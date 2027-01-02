@@ -27,6 +27,8 @@ def allowed(user, path, method, body):
 
     action = body.get("action")
     route = path.removeprefix("/api/v1/")
+    if route == "weather":
+        return can("overview") or can("settings")
     if route == "household":
         return can("settings", bool(body)) or (not body and can("tv"))
     if route == "media/import":

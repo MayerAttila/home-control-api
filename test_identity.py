@@ -36,6 +36,45 @@ class IdentityTests(unittest.TestCase):
                            rights={"library": "read", "tv": "read", "downloads": "write"})
         self.assertTrue(self.accounts.save(self.member, self.admin["id"])["ok"])
 
+    def test_mobile(self):
+        from pwa import Gateway
+        directory = Path(self.tmp.name)
+        (directory/"index.html").write_text("Home Control")
+        env = dict(ENV, HC_ACCOUNTS="1")
+        with patch.dict("os.environ", env), patch("identity.Accounts", return_value=self.accounts):
+            host = "home.example.test"
+            origin = "https://" + host
+            app = Gateway(create_app(), host, directory)
+            with TestClient(app, base_url=origin, client=("192.168.100.20", 12345)) as c:
+                self.assertEqual(c.get("/").text,"Home Control")
+                self.assertEqual(c.get("/main.py").status_code,404)
+                self.assertEqual(c.get("/",headers={"host":"unexpected.example"}).status_code,403)
+                path="/api/v1/identity"
+                c.headers.update({"Origin":origin,"X-Home-Control":"web"})
+                tv="/api/v1/devices/tv"
+                self.assertEqual(c.post(tv,json={}).status_code,401)
+                self.assertEqual(c.post(path,json={"op":"me"},headers={"Origin":"https://evil.example"}).status_code,403)
+                self.assertEqual(c.post(path,json={"op":"me"},headers={"x-hc-session":self.token}).status_code,403)
+                def call(op, **extra):
+                    return c.post(path,json=dict(op=op,**extra))
+                r=call("login",name="viewer",password="sample88")
+                self.assertEqual(r.json()["user"]["role"], "user")
+                self.assertNotIn("session", r.json())
+                for flag in ("Secure","HttpOnly","SameSite=strict"):
+                    self.assertIn(flag,r.headers["set-cookie"])
+                self.assertEqual(call("me").json()["user"]["name"],"viewer")
+                self.assertIn("error",call("list").json())
+                self.assertEqual(c.post(tv,json={"action":"off"}).status_code,403)
+                self.assertEqual(c.get("/api/v1/monitor/status").status_code,403)
+                self.assertEqual(call("webSession").status_code,403)
+                cookie=c.cookies.get("__Host-hc")
+                self.assertTrue(call("logout").json()["ok"])
+                self.assertIsNone(self.accounts.current(cookie))
+                self.assertIsNone(call("me").json()["user"])
+                self.assertTrue(call("login",name="owner",password="sample88",remember=True).json()["user"])
+                self.assertEqual(len(call("list").json()["users"]),2)
+                self.assertTrue(call("logout").json()["ok"])
+
     def test_upgrade(self):
         from django.contrib.auth.models import User
         from hashlib import scrypt

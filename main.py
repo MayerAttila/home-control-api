@@ -97,6 +97,9 @@ def create_app(transport=None):
         if web or request.url.path == "/api/v1/media/import":
             limit = 2097152
         public = request.url.path in ("/health/live", "/api/v1/openapi.json")
+        mobile = request.scope.get("hc.pwa") is True
+        if mobile and not accounts:
+            return Response(status_code=403)
         auth = request.headers.get("authorization", "").encode()
         browser = sessions.authenticate(request) if not public and not auth else None
         if browser and browser != "login":
@@ -104,10 +107,11 @@ def create_app(transport=None):
             request.scope["headers"] = [(k, v) for k, v in request.scope["headers"] if k.lower() != b"x-hc-client"]
             request.scope["headers"].append((b"x-hc-client", browser["client"].encode()))
         bearer = not request.url.path.startswith(ENDPOINT) and hmac.compare_digest(auth, ("Bearer " + token).encode())
-        if not public and not browser and not bearer:
+        if not public and not browser and not bearer and not mobile:
             result = problem(GatewayError(401, "unauthorized", "Érvénytelen API-kulcs."))
         elif paired and request.url.path != "/health/live" and (
-                not bearer or not (paired_media.allowed(request.method, request.url.path) or
+                not (bearer or mobile) or not ((mobile and request.url.path == "/api/v1/weather" and request.method == "POST") or
+                               paired_media.allowed(request.method, request.url.path) or
                                home and household.extra(request.method, request.url.path) or
                                accounts and request.method == "POST" and request.url.path == identity.PATH)):
             result = problem(GatewayError(403, "restricted", "Ez a művelet nem érhető el."))
@@ -129,10 +133,12 @@ def create_app(transport=None):
             try:
                 client_id = home.client if home else None
                 if accounts and request.url.path != "/health/live":
-                    credential = request.headers.get("x-hc-session", "")
+                    credential = (request.cookies.get("__Host-hc", "") if request.scope.get("hc.pwa") else request.headers.get("x-hc-session", ""))
                     from starlette.concurrency import run_in_threadpool
                     user = await run_in_threadpool(accounts.execute, accounts.current, credential)
                     request.state.account = user
+                    if mobile and not user and request.url.path != identity.PATH:
+                        return problem(GatewayError(401, "unauthorized", "Jelentkezz be újra."))
                     if request.url.path != identity.PATH:
                         body = {}
                         if request.url.path in (household.JELLY, household.ROOT+"devices/tv", household.SETTINGS):
@@ -354,8 +360,11 @@ def create_app(transport=None):
             @routes.post(identity.PATH, tags=["identity"])
             async def account(request: Request, body: dict, background: BackgroundTasks):
                 from starlette.concurrency import run_in_threadpool
-                credential = request.headers.get("x-hc-session", "")
+                credential = (request.cookies.get("__Host-hc", "") if request.scope.get("hc.pwa") else request.headers.get("x-hc-session", ""))
                 op = body.get("op")
+                mobile = request.scope.get("hc.pwa")
+                if mobile and op == "webSession":
+                    return Response(status_code=403)
                 if op == "emailRecovery":
                     import recovery_mail
                     return recovery_mail.enqueue(body, background, accounts)
@@ -383,7 +392,17 @@ def create_app(transport=None):
                         if not any(p["id"] == body["profile"] and (body["role"] == "admin" or not p["admin"])
                                    for p in data.get("profiles", [])):
                             return {"error": "Ismeretlen vagy adminisztrátori Jellyfin-profil."}
-                return await run_in_threadpool(accounts.execute, accounts.manage, credential, body)
+                result = await run_in_threadpool(accounts.execute, accounts.manage, credential, body)
+                if not mobile:
+                    return result
+                key = result.pop("session", None)
+                response = JSONResponse(result)
+                if op == "login" and key:
+                    response.set_cookie("__Host-hc", key, secure=True, httponly=True, samesite="strict",
+                                        max_age=31536000 if body.get("remember") is True else None)
+                elif op == "logout":
+                    response.delete_cookie("__Host-hc", secure=True, httponly=True, samesite="strict")
+                return response
 
         if home:
             @routes.post(household.SETTINGS, tags=["household"])
